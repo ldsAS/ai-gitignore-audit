@@ -1,0 +1,266 @@
+name: Check AI Tools Updates
+
+on:
+  schedule:
+    # 每週一 UTC 01:15（約台灣時間週一 09:15）
+    # ⚠️ GitHub 的排程不保證準點，可能延後數十分鐘至數小時，屬預期行為。
+    - cron: '15 1 * * 1'
+  workflow_dispatch: # 允許在 Actions 頁面手動觸發，預設 dry-run 隔離
+    inputs:
+      dry_run:
+        description: '僅產生報告；不通知、關閉 Issue 或推送 baseline'
+        type: boolean
+        required: true
+        default: true
+
+permissions:
+  contents: write
+  issues: write
+  copilot-requests: write # Copilot CLI 用內建 github.token 認證，不需要 PAT
+
+# 避免手動觸發與排程同時執行時，兩邊都要 push 基準線而打架
+concurrency:
+  group: check-updates
+  cancel-in-progress: false
+
+jobs:
+  check-and-notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # 之後 push 衝突時要 rebase，淺 clone 會失敗
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Resolve run mode
+        id: mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+        run: |
+          python scripts/monitor_ci_policy.py mode \
+            --event "$EVENT_NAME" --dry-run-input "$DRY_RUN_INPUT" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Run check script
+        id: check
+        env:
+          DRY_RUN: ${{ steps.mode.outputs.dry_run }}
+        run: |
+          # 未知模式也禁止寫 baseline；外部寫入另由各步驟的 if 保護。
+          args=()
+          if [ "$DRY_RUN" != 'false' ]; then
+            args+=(--dry-run)
+          fi
+          set +e
+          python scripts/check_updates.py "${args[@]}" > report.md 2> stderr.txt
+          exit_code=$?
+          set -e
+
+          # 腳本本身炸掉也必須告警，不能靜默報無異動。
+          if [ "$exit_code" -ne 0 ]; then
+            {
+              echo
+              echo "## ❌ 檢查腳本以非 0 狀態結束 (exit $exit_code)"
+              echo
+              echo '```'
+              tail -c 3000 stderr.txt | sed 's/^/stderr: /'
+              echo
+              echo '```'
+            } >> report.md
+          fi
+
+          cat report.md
+          python scripts/monitor_ci_policy.py analyze \
+            --report report.md \
+            --exit-code "$exit_code" \
+            --github-output "$GITHUB_OUTPUT"
+          cp report.md report-rules.md
+
+      # AI 只負責「摘要」，不參與偵測。偵測結論一律由規則式比對決定。
+      - name: Summarize report with Copilot
+        id: summarize
+        if: >-
+          always() && steps.mode.outputs.dry_run == 'false' && steps.check.outcome == 'success' &&
+          (steps.check.outputs.updates == 'true' || steps.check.outputs.failure == 'true')
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PRIMARY_MODEL: gpt-5.6-terra
+        run: |
+          npm install -g @github/copilot
+
+          {
+            echo "以下是一份自動化監控報告。請用 3 至 5 句繁體中文說明：本次偵測到哪些高訊號變動、"
+            echo "可能影響哪幾條已登記的主張、建議優先確認什麼。"
+            echo "只根據報告內容陳述，不要臆測報告未提及的事，也不要建議修改程式碼。"
+            echo
+            echo "--- 報告開始 ---"
+            head -c 20000 report.md
+          } > prompt.txt
+
+          summarize_with() {
+            if [ -n "$1" ]; then
+              timeout 300 copilot --yolo --model "$1" -p "$(cat prompt.txt)"
+            else
+              timeout 300 copilot --yolo -p "$(cat prompt.txt)"
+            fi
+          }
+
+          for model in "$PRIMARY_MODEL" "Auto" ""; do
+            label="${model:-CLI 預設}"
+            if summarize_with "$model" > ai-summary.txt 2> ai-error.txt && [ -s ai-summary.txt ]; then
+              echo "摘要由 $label 產生"
+              exit 0
+            fi
+            echo "::warning::模型 $label 未能產生摘要"
+            tail -c 500 ai-error.txt || true
+            rm -f ai-summary.txt
+          done
+
+          exit 1
+
+      - name: Prepend summary to report
+        if: >-
+          always() && steps.mode.outputs.dry_run == 'false' && steps.check.outcome == 'success' &&
+          (steps.check.outputs.updates == 'true' || steps.check.outputs.failure == 'true')
+        continue-on-error: true
+        run: |
+          {
+            if [ -s ai-summary.txt ]; then
+              echo "> 🤖 以下摘要由 AI 生成，僅供快速理解。"
+              echo "> 判斷依據以下方規則式比對結果為準。"
+              echo ">"
+              sed 's/^/> /' ai-summary.txt
+            else
+              echo "> ⚠️ 本次 AI 摘要產生失敗（指定模型可能已下架，或額度不足）。"
+              echo "> 以下僅為規則式報告；偵測本身不受影響。"
+            fi
+            echo
+            cat report.md
+          } > report-with-summary.md
+          mv report-with-summary.md report.md
+
+      - name: Save report in job summary
+        if: always() && steps.check.outcome == 'success'
+        env:
+          DRY_RUN: ${{ steps.mode.outputs.dry_run }}
+        run: |
+          echo "## AI tools monitor (dry_run=$DRY_RUN)" >> "$GITHUB_STEP_SUMMARY"
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Notify via GitHub Issues
+        id: notify
+        if: >-
+          always() && steps.mode.outputs.dry_run == 'false' && steps.check.outcome == 'success' &&
+          (steps.check.outputs.updates == 'true' || steps.check.outputs.failure == 'true')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ISSUE_KINDS: ${{ steps.check.outputs.issue_kinds }}
+        run: |
+          {
+            echo
+            echo "---"
+            echo "由 [check-updates.yml]($RUN_URL) 於 $(date -u '+%Y-%m-%d %H:%M UTC') 產生。"
+            echo
+            echo "CC: @$OWNER"
+          } >> report.md
+
+          notify_failure() {
+            TITLE="⚠️ AI 工具異動檢查失敗"
+            python scripts/monitor_ci_policy.py failure-report \
+              --report report.md --run-id "$RUN_ID" > failure-report.md || return $?
+            gh issue list --state open --limit 1000 --json number,title,state > open-issues.json || return $?
+            python scripts/monitor_ci_policy.py targets \
+              --issues open-issues.json --title "$TITLE" > matching-issues.txt || return $?
+            EXISTING=$(head -n 1 matching-issues.txt) || return $?
+
+            if [ -n "$EXISTING" ]; then
+              gh issue comment "$EXISTING" --body-file failure-report.md || return $?
+              echo "已在既有 issue #$EXISTING 追加留言"
+            else
+              gh issue create --title "$TITLE" --body-file failure-report.md --assignee "$OWNER" || return $?
+            fi
+          }
+
+          NOTIFY_EXIT=0
+          for kind in $ISSUE_KINDS; do
+            case "$kind" in
+              update)
+                if ! python scripts/monitor_notifications.py --repo "$REPOSITORY" --run-id "$RUN_ID" \
+                  --owner "$OWNER" --report report.md --rules report-rules.md; then
+                  NOTIFY_EXIT=1
+                fi ;;
+              failure)
+                if ! notify_failure; then
+                  NOTIFY_EXIT=1
+                fi ;;
+              *) echo "::error::未知的 issue 類型：$kind"; NOTIFY_EXIT=1 ;;
+            esac
+          done
+          exit "$NOTIFY_EXIT"
+
+      - name: Close recovered failure Issues
+        if: >-
+          always() && steps.mode.outputs.dry_run == 'false' && steps.check.outcome == 'success' &&
+          steps.check.outputs.failure != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          FAILURE_TITLE: "⚠️ AI 工具異動檢查失敗"
+        run: |
+          gh issue list --state open --limit 1000 --json number,title,state > open-issues.json
+          python scripts/monitor_ci_policy.py targets \
+            --issues open-issues.json --title "$FAILURE_TITLE" > recovery-targets.txt
+
+          while IFS= read -r issue; do
+            [ -n "$issue" ] || continue
+            gh issue comment "$issue" --body "✅ 自動檢查已恢復正常。恢復時間：$(date -u '+%Y-%m-%d %H:%M UTC')；本次執行：$RUN_URL"
+            gh issue close "$issue"
+            echo "已留下恢復紀錄並關閉 issue #$issue"
+          done < recovery-targets.txt
+
+      - name: Commit baseline update
+        if: >-
+          always() && steps.mode.outputs.dry_run == 'false' && steps.check.outcome == 'success' &&
+          steps.check.outputs.baseline == 'true' &&
+          ((steps.check.outputs.updates == 'false' && steps.check.outputs.failure == 'false') ||
+          steps.notify.outcome == 'success')
+        run: |
+          if git diff --quiet -- scripts/last_checked.json; then
+            echo "基準線內容無實際變更，略過 commit"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add scripts/last_checked.json
+          git commit -m "chore: 更新 AI 工具路徑基準線 [skip ci]"
+
+          for attempt in 1 2 3; do
+            if git push; then
+              echo "基準線已推送（第 $attempt 次嘗試）"
+              exit 0
+            fi
+            echo "push 失敗，rebase 後重試⋯⋯"
+            git pull --rebase --autostash origin "${GITHUB_REF_NAME}"
+          done
+
+          echo "::error::基準線連續 3 次 push 失敗"
+          exit 1
+
+      - name: Fail workflow when checks failed
+        if: always() && steps.check.outputs.should_fail == 'true'
+        run: |
+          echo "::error::一個或多個監控來源檢查失敗；請查看報告。dry-run 不執行通知或 baseline 寫入。"
+          exit 1

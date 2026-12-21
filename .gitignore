@@ -1,0 +1,93 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+.idea/
+
+# 機密與環境 —— 與範本相同。下方 AI 白名單會放行 .claude/hooks/ 等目錄，
+# 目錄裡的 .env、金鑰仍要靠這段擋住（範本把兩段配對使用，只搬白名單會漏掉保護）。
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+
+# AI Agent 工作區與快取 —— 直接套用本 repo 自己的 skill 範本
+# 規則行與 skills/ai-gitignore-audit/assets/gitignore.template 同步，
+# 由 scripts/verify_gitignore_template.py 檢查；改範本時這裡要一起改。
+#
+# 本 repo 的決定：技能原始檔在 skills/ 底下，不在 .agents/skills/ 另放同名的專案層副本。
+# 範本預設的 .agents/skills/* 已排除它，不需額外規則。
+.claude/*
+!.claude/settings.json
+# !.claude/launch.json
+!.claude/commands/
+!.claude/agents/
+!.claude/rules/
+!.claude/skills/
+.claude/skills/*
+# !.claude/skills/<project-skill>/
+# !.claude/skills/<project-skill>/**
+!.claude/skills/verify/
+!.claude/workflows/
+!.claude/output-styles/
+!.claude/CLAUDE.md
+!.claude/AGENTS.md
+!.claude/hooks/
+!.claude/agent-memory/
+**/.claude/agent-memory-local/
+CLAUDE.local.md
+**/.claude/settings.local.json
+.claude/worktrees/
+.agent/*
+!.agent/skills/
+.agent/skills/*
+# !.agent/skills/<project-skill>/
+# !.agent/skills/<project-skill>/**
+!.agent/rules/
+.agents/*
+!.agents/skills/
+.agents/skills/*
+# !.agents/skills/<project-skill>/
+# !.agents/skills/<project-skill>/**
+!.agents/rules/
+!.agents/mcp_config.json
+# !.agents/agents/
+!.agents/plugins/
+.agents/plugins/*
+!.agents/plugins/marketplace.json
+!.agents/AGENTS.md
+!.agents/GEMINI.md
+!.agents/rules.json
+!.agents/skills.json
+!.agents/agents.json
+!.agents/plugins.json
+.agents/ORIGINAL_REQUEST.md
+.agents/**/ORIGINAL_REQUEST.md
+**/.agents/**/ORIGINAL_REQUEST.md
+# !.agents/hooks.json
+.antigravitycli/
+.codex/*
+!.codex/config.toml
+!.codex/hooks.json
+!.codex/hooks/
+!.codex/rules/
+!.codex/skills/
+.codex/skills/*
+# !.codex/skills/<project-skill>/
+# !.codex/skills/<project-skill>/**
+.gemini/*
+!.gemini/config.json
+# .github/prompts/
+
+# Python (scripts/check_updates.py 等腳本執行後產生)
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# Test output
+*.log

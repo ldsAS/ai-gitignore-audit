@@ -1,0 +1,194 @@
+# =========================================
+# ⚠️ 白名單（! 開頭）預設啟用的門檻：**官方明文說它是團隊共用／要分享的**。
+# 依據若是推論、內容觀察或跨工具類比，一律保持「註解狀態」並列入 ⚠️ 需確認 ——
+# 路徑事實看得見（不會被靜默漏掉），但提交與否由你決定。
+# 註解狀態的規則長這樣：# !.claude/launch.json
+# =========================================
+# ⚠️ .gitignore 的 # 只有在「行首」才算註解
+# 寫成  !.claude/settings.json   # 團隊共用設定
+# 會讓整條規則連同註解一起被當成檔名比對而完全失效 —
+# 白名單看起來存在，實際上一條都沒生效。註解一律獨立成行。
+# 每改完一條規則，務必用 git check-ignore --no-index 驗證邊界，避免已追蹤檔案被 index 隱藏。
+# =========================================
+# 機密與環境
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+
+# 敏感檔重複列名防呆（即使已被廣域規則涵蓋）
+# 動機：廣域規則日後若被縮減（例如 *.json → data/*.json），
+#       這些 explicit 規則仍會繼續保護敏感檔
+# google_oauth_tokens.json     # OAuth refresh token
+# secrets.json                 # 應用程式內嵌密鑰
+# credentials.yaml             # 服務帳號憑證
+
+# 依賴與虛擬環境
+venv/
+.venv/
+node_modules/
+__pycache__/
+*.pyc
+target/
+dist/
+build/
+
+# 編輯器與作業系統雜訊
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/settings.json
+# .vscode/extensions.json 與 launch.json 若為團隊共用，應該提交
+
+# AI Agent 工作區與快取
+# 原則：擋「工具自動產生的暫存」，放行「刻意共享的設定 / 規則 / 技能」
+# 核心涵蓋四大工具：Claude Code、Antigravity、Codex、VS Code / GitHub Copilot
+.claude/*
+!.claude/settings.json
+# 開發伺服器啟動設定：Claude Code 依此啟動專案（等同 .vscode/launch.json 的地位）。
+# 內容是具名的執行指令（runtimeExecutable／runtimeArgs／port），屬專案層級；
+# Claude Code 的個人檔一律走 .local.json 後綴，此檔沒有該後綴。
+# ⚠️ 預設不啟用 —— 它可能寫入個人絕對路徑，且「要不要公開建置方式」是專案決定，不是路徑事實。
+# 看過內容、確認是相對路徑後再取消註解（C-83）
+# !.claude/launch.json
+!.claude/commands/
+!.claude/agents/
+!.claude/rules/
+!.claude/skills/
+.claude/skills/*
+# !.claude/skills/<project-skill>/
+# !.claude/skills/<project-skill>/**
+# /verify 會把可用的建置指令自動寫進此處，官方定位為「so later runs and other
+# agents follow the same steps」＝設計上要共享。屬「自動產生但意圖共享」的第三類（C-53）
+!.claude/skills/verify/
+# 專案層 workflow；對應 user-scope 的 ~/.claude/workflows/，屬團隊共用（C-09）
+!.claude/workflows/
+# 團隊共用的 output style；官方：「Put a style here if your team shares it」（C-122）。
+# 個人的 style 放家目錄 ~/.claude/output-styles/；「目前選用哪個 style」寫在
+# settings.local.json，下方已排除。style 會改寫 Claude 的指令，提交前比照規則檔審查。
+!.claude/output-styles/
+# 團隊專案指令；AGENTS.md 的 Claude 載入條件見 C-109（C-103、C-109）
+!.claude/CLAUDE.md
+!.claude/AGENTS.md
+# 團隊 hook 腳本；提交前審查內容，私人腳本需另列精準排除（C-104）
+!.claude/hooks/
+# project 記憶可共享；local 記憶在任何層級都排除（C-105）
+!.claude/agent-memory/
+**/.claude/agent-memory-local/
+# 個人指令不加斜線，涵蓋根目錄與子目錄（C-106）
+CLAUDE.local.md
+# 用 **/ 前綴而非 .claude/settings.local.json：含中段 / 的規則會錨定在 .gitignore
+# 所在層級，monorepo 子目錄的 apps/web/.claude/settings.local.json 就擋不到。
+# 官方自己寫進 global git excludes 的也是 **/.claude/settings.local.json，
+# 且明示「手動建立的那一份要自行加進 .gitignore」（C-97）
+**/.claude/settings.local.json
+# git worktree 的實體工作目錄，執行期產物。官方修過兩條相關的 symlink 逃逸：
+#   1. .claude/worktrees 的 committed symlink 可在 repo 外建檔（C-09）
+#   2. .claude 這個路徑本身若是 symlink，workflow 儲存與排程任務的寫入
+#      都可能被導向專案之外（C-62）—— 範圍比 1 更廣
+# 兩者官方皆已修復，但舊版仍受影響：**不要提交 .claude 或 .claude/worktrees 的 symlink**
+.claude/worktrees/
+# Cursor 已於 2026-08-03 移出本 skill 的維護範圍（維護者未使用該工具）。
+# 若你的專案有用 Cursor，需自行補上 .cursor/* 與 !.cursor/rules/ 規則。
+.agent/*
+# 官方 skills 文件明載 `.agent/skills` 向後相容（C-114）；
+# 此處保留既有逐案放行規則；專案若無此目錄，本組可整組刪除
+!.agent/skills/
+.agent/skills/*
+# !.agent/skills/<project-skill>/
+# !.agent/skills/<project-skill>/**
+# 舊佈局的工作區規則；官方：「now defaults to .agents/rules, but still maintains
+# backward support for .agent/rules」（C-57）
+!.agent/rules/
+# .agents/ 為跨工具共用目錄，非 Antigravity 專屬：
+# Codex 從 CWD 逐層往上掃 .agents/skills，且 .agents/plugins/marketplace.json 屬團隊共用；
+# Copilot 與 Antigravity 亦讀取 .agents/skills/；Antigravity 另讀 .agents/rules/、.agents/hooks.json
+.agents/*
+!.agents/skills/
+.agents/skills/*
+# !.agents/skills/<project-skill>/
+# !.agents/skills/<project-skill>/**
+# 工作區規則。官方：「Workspace rules live in the .agents/rules folder of your
+# workspace or git root」，性質同 .claude/rules/，屬團隊共用（C-57）
+!.agents/rules/
+# 工作區層級的 MCP server 定義。官方：「Workspace servers: .agents/mcp_config.json」
+# （全域版在 ~/.gemini/config/mcp_config.json），屬團隊共用（C-58）
+!.agents/mcp_config.json
+# 專案層自訂子代理定義。agy 1.0.13 二進位有明確路徑模板
+# {workspace}/.agents/agents/{agent_name}/agent.json，且執行期狀態另有去處
+# （.agents/<type>_<milestone>/ 與家目錄 brain/）。
+# ⚠️ 預設不啟用 —— 尚無人目視過實體檔案內容。確認是角色宣告而非執行狀態後再取消註解（C-54）
+# !.agents/agents/
+# 先放行 plugins 父目錄，否則下方 marketplace.json 白名單無效
+!.agents/plugins/
+.agents/plugins/*
+!.agents/plugins/marketplace.json
+# 目錄層團隊規則；依官方 rules 文件（C-115）。
+!.agents/AGENTS.md
+!.agents/GEMINI.md
+# 登記巢狀規則檔；只提交 .agents/rules/<sub>/*.md 而未登記，文件說不會載入。
+# 官方範例以 ../ 引用共用規則：提交前核對實際解析位置及隊友環境的可用性。
+# 若內容含私人絕對路徑，請先調整或精準排除；白名單不表示整份都適合分享。
+!.agents/rules.json
+# 官方文件明示把此登記檔與團隊技能一起提交（C-119）。
+# path 可用 repo 相對、絕對或 ~/ 參照；分享前確認解析位置及隊友可用性。
+!.agents/skills.json
+# 自訂 agent 與外掛的登記檔，與 skills.json／rules.json 同一套機制；官方：工作區 .agents/
+# 的檔案「Commit these files to share them with your team」（C-120、C-121）。
+# 只放行登記檔本身：entries 指向的 agent／外掛目錄仍依各自規則決定，外掛可含 hooks 與 MCP server。
+!.agents/agents.json
+!.agents/plugins.json
+# agent 會把使用者訊息逐字寫入下列檔案（含 UTC 時間戳），可能含對話中貼過的敏感資訊。
+# 已被上方 .agents/* 涵蓋，仍 explicit 列名一次 —— 廣域規則日後若被放寬仍有保護
+.agents/ORIGINAL_REQUEST.md
+.agents/**/ORIGINAL_REQUEST.md
+# 子目錄 .agents/ 的同名 prompt 檔防禦；尚未驗證工具會在此寫入（C-117）。
+**/.agents/**/ORIGINAL_REQUEST.md
+# 工作區 hooks 位置已有官方文件佐證；內含可執行指令，依專案決定是否放行（C-44）
+# !.agents/hooks.json
+# Antigravity CLI 舊版工作區對應檔（新版已淘汰，舊專案仍可能殘留）
+.antigravitycli/
+.codex/*
+!.codex/config.toml
+# 專案層 lifecycle hooks 與其腳本；官方將 <repo>/.codex/hooks.json 列為
+# 主要的 hooks 位置之一，屬團隊共用（C-17）
+!.codex/hooks.json
+!.codex/hooks/
+# 沙箱指令規則（experimental）：控制哪些指令可在沙箱外執行，屬專案層政策（C-17）
+!.codex/rules/
+# ⚠️ .codex/skills 未見於官方 skills scope 表（REPO 為 .agents/skills、
+# USER 為 $HOME/.agents/skills、ADMIN 為 /etc/codex/skills）。
+# 保留為舊版相容路徑；專案技能請優先用上方的 .agents/skills/。見 C-12
+!.codex/skills/
+.codex/skills/*
+# !.codex/skills/<project-skill>/
+# !.codex/skills/<project-skill>/**
+# Antigravity 專案設定（.gemini/config.json）使用 .gemini/ 目錄；
+# 獨立 Gemini CLI 已於 2026-12-22 移出本 skill 核心維護範圍，
+# 若你的專案有使用 Gemini CLI，可另行取消註解 !.gemini/settings.json 與 .gemini/skills/ 規則。
+.gemini/*
+# 共用 repo 的個人資料夾設定。官方用途：團隊為每個人在 repo 內指定個人資料夾，
+# 例如 "personal_customization_dir": "people/{user}"；不提交的話隊友讀不到（C-124，取代 C-116）。
+# 只用 {user} 模板，不要寫死某個人的路徑；個人資料夾名稱要與各人的 OS 帳號一致
+# （USER，Windows 為 USERNAME），否則展開後對不上，同樣靜默失效。提交前先看內容。
+!.gemini/config.json
+# !.gemini/settings.json
+# !.gemini/skills/
+# .gemini/skills/*
+# !.gemini/skills/<project-skill>/
+# !.gemini/skills/<project-skill>/**
+# .github/prompts/ 是共享 prompt files (*.prompt.md)，預設應提交；確認為個人暫存才取消註解：
+# .github/prompts/
+*.log
+
+# Runtime 狀態檔
+last_*.txt
+
+# TLS (self-signed)
+certs/
+
+# 專案級 AI 指令檔（CLAUDE.md, AGENTS.md, GEMINI.md,
+# .github/copilot-instructions.md）屬於團隊共用，「應該提交」。
+# 上方規則都不會擋到它們，毋須 ! 白名單，也不要把它們加進 ignore。

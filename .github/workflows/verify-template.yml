@@ -1,0 +1,35 @@
+name: Verify gitignore Template
+
+on:
+  push:
+    paths:
+      - 'skills/**'
+      - '.gitignore'
+      - 'scripts/verify_gitignore_template.py'
+      - '.github/workflows/verify-template.yml'
+  pull_request:
+    paths:
+      - 'skills/**'
+      - '.gitignore'
+      - 'scripts/verify_gitignore_template.py'
+      - '.github/workflows/verify-template.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Verify gitignore template boundaries
+        run: python scripts/verify_gitignore_template.py
