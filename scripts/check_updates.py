@@ -18,7 +18,7 @@
 輸出
 ----
 Markdown 報告寫到 stdout，並在結尾印出給 CI grep 的訊號：
-`[SIGNAL: UPDATE_DETECTED]` / `[SIGNAL: CHECK_FAILED]`
+`[SIGNAL: BASELINE_CHANGED]` / `[SIGNAL: UPDATE_DETECTED]` / `[SIGNAL: CHECK_FAILED]`
 """
 
 import argparse
@@ -48,6 +48,10 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 BASELINE_PATH = os.path.join(_HERE, "last_checked.json")
 # 路徑主張帳本；異動時用來標出「本次觸及哪幾條已登記的主張」
 CLAIMS_PATH = os.path.join(_HERE, os.pardir, "verification", "CLAIMS.md")
+# 標準範本（唯一真相來源）；動態讀取其中的 `# !<path>` 註解式 opt-in 路徑
+TEMPLATE_PATH = os.path.join(
+    _HERE, os.pardir, "skills", "ai-gitignore-audit", "assets", "gitignore.template"
+)
 SCHEMA_VERSION = 2
 
 USER_AGENT = "Mozilla/5.0 (compatible; ai-gitignore-audit-watch/2.0; +https://github.com/ldsAS/ai-gitignore-audit)"
@@ -509,6 +513,57 @@ INSTALLER_HOME_PREFIXES = (
     "~/.copilot/skills",
 )
 
+# 獨立一行的註解式 opt-in 白名單（例如 `# !.claude/launch.json`、`# !.agents/hooks.json`）
+OPT_IN_RULE_RE = re.compile(r"^#\s*!([^\s#]+)\s*$")
+# 單層檔名萬用字元（例如 C-76 的 `.github/hooks/*.json`）
+WILDCARD_SEGMENT_RE = re.compile(r"^([^/*]*)\*([^/*]*)$")
+
+
+def is_changelog_source(source_key):
+    """changelog 是歷史累積紀錄，不能作為「現行文件仍存在」或跨頁去重依據。"""
+    return source_key.endswith("/changelog")
+
+
+def load_opt_in_paths(template_path=None):
+    """從 gitignore.template 動態讀取註解式 opt-in 白名單路徑（略過佔位符與萬用字元）。
+
+    凡是以獨立一行 ``# !<path>`` 存在於範本的具體路徑（目前為 C-44 `.agents/hooks.json`、
+    C-54 `.agents/agents/`、C-83 `.claude/launch.json`），皆屬「預設註解、待確認」項目；
+    同工具其他頁面新增或移出該路徑時可能帶有新定位／用途說明（如舊倉庫 Issue #60 促成
+    `.gemini/config.json` 由 C-116 轉為 C-124），故不套用同工具跨頁降噪。
+    """
+    path = TEMPLATE_PATH if template_path is None else template_path
+    if not os.path.exists(path):
+        return frozenset()
+    try:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError:
+        return frozenset()
+    paths = set()
+    for raw in text.splitlines():
+        match = OPT_IN_RULE_RE.fullmatch(raw.strip())
+        if not match:
+            continue
+        candidate = match.group(1)
+        if "<" in candidate or ">" in candidate or "*" in candidate:
+            continue
+        normalized = _norm_path(candidate)
+        if normalized:
+            paths.add(normalized)
+    return frozenset(paths)
+
+
+def is_opt_in_token(token, opt_in_paths):
+    """判斷 token 是否命中範本中預設註解（待確認）的 opt-in 路徑或其子路徑。"""
+    if not opt_in_paths:
+        return False
+    value = _norm_path(token)
+    for opt_in in opt_in_paths:
+        if value == opt_in or value.startswith(opt_in + "/"):
+            return True
+    return False
+
 
 def is_home_token(token):
     """路徑是否位於使用者家目錄（`~/` 或 `$HOME/`）。"""
@@ -516,15 +571,17 @@ def is_home_token(token):
 
 
 def is_installer_home_token(token):
-    """是否為安裝器依賴的關鍵全域技能路徑。"""
+    """是否為安裝器依賴的關鍵全域技能路徑（精準比對目錄本身，排除範例／暫存子路徑）。"""
     value = HOME_PREFIX_RE.sub("~/", _norm_path(token))
-    for prefix in INSTALLER_HOME_PREFIXES:
-        if value == prefix or value.startswith(prefix + "/"):
-            return True
-    return False
+    return value in INSTALLER_HOME_PREFIXES
 
 
-def other_sources(token, table, exclude_key, *, same_tool_only=False):
+def is_alertable_token(token):
+    """此 token 本身是否具備觸發高訊號告警的資格（專案層路徑或安裝器關鍵家目錄）。"""
+    return not (is_home_token(token) and not is_installer_home_token(token))
+
+
+def other_sources(token, table, exclude_key, *, same_tool_only=False, exclude_changelogs=False):
     """找出這個路徑還出現在哪些**別的**來源裡（C-101）。"""
     key = _norm_path(token)
     tool_prefix = exclude_key.split("/", 1)[0] + "/"
@@ -534,33 +591,88 @@ def other_sources(token, table, exclude_key, *, same_tool_only=False):
             continue
         if same_tool_only and not src_key.startswith(tool_prefix):
             continue
+        if exclude_changelogs and is_changelog_source(src_key):
+            continue
         if any(_norm_path(other) == key for other in payload.get("tokens", ())):
             found.append(src_key)
     return sorted(found)
 
 
-def classify_token_change(tool, source, token, kind, *, baseline_sources, verified_sources):
+def classify_token_change(
+    tool,
+    source,
+    token,
+    kind,
+    *,
+    baseline_sources,
+    verified_sources,
+    opt_in_paths=None,
+):
     """依分級降噪規則判定單一候選異動是否應觸發高訊號告警。
 
     回傳 ``(is_actionable, low_signal_reason)``：
-    * 高訊號（``True, None``）：非同工具跨頁搬移，且為專案層路徑或安裝器關鍵家目錄路徑。
-    * 低訊號（``False, reason``）：同工具其他來源已存在（跨頁複製／搬移），
-      或非安裝器關鍵路徑的一般家目錄快取／內部檔案。
+    * 高訊號（``True, None``）：非同工具現行文件跨頁搬移（或屬範本註解式 opt-in 路徑），
+      且為專案層路徑或安裝器關鍵家目錄路徑。
+    * 低訊號（``False, reason``）：同工具其他現行文件來源（不含 ``*/changelog``）已存在
+      且非 opt-in 路徑，或非安裝器關鍵目錄的一般家目錄快取／範例／內部檔案。
     """
     src_key = f"{tool}/{source}"
-    table = baseline_sources if kind == "added" else verified_sources
-    same_tool_hits = other_sources(token, table, src_key, same_tool_only=True)
-    if same_tool_hits:
-        joined = "、".join(f"`{report_text(k)}`" for k in same_tool_hits)
-        verb = "先前已存在於同工具來源" if kind == "added" else "目前仍存在於同工具來源"
-        return False, f"同工具跨頁搬移（{verb} {joined}）"
-    if is_home_token(token) and not is_installer_home_token(token):
+    opt_ins = load_opt_in_paths() if opt_in_paths is None else opt_in_paths
+    if not is_opt_in_token(token, opt_ins):
+        table = baseline_sources if kind == "added" else verified_sources
+        same_tool_hits = other_sources(
+            token,
+            table,
+            src_key,
+            same_tool_only=True,
+            exclude_changelogs=True,
+        )
+        if same_tool_hits:
+            joined = "、".join(f"`{report_text(k)}`" for k in same_tool_hits)
+            verb = "先前已存在於同工具現行文件" if kind == "added" else "目前仍存在於同工具現行文件"
+            return False, f"同工具跨頁搬移（{verb} {joined}）"
+    if not is_alertable_token(token):
         return False, "一般家目錄路徑（非安裝器關鍵路徑，不影響專案 .gitignore）"
     return True, None
 
 
+def _matches_claim_path(value, path):
+    """比對正規化後的 token（value）與主張路徑（path）。"""
+    if value == path:
+        return True
+    # 單層檔名萬用字元（例如 C-76 的 `.github/hooks/*.json`）：
+    # 只比對同層直接子檔，不匹配巢狀子目錄、其他副檔名或裸父目錄。
+    if "*" in path:
+        if "/" not in path:
+            return False
+        parent, pattern = path.rsplit("/", 1)
+        if "*" in parent:
+            return False
+        match = WILDCARD_SEGMENT_RE.fullmatch(pattern)
+        if not match or not value.startswith(parent + "/"):
+            return False
+        remainder = value[len(parent) + 1:]
+        if "/" in remainder:
+            return False
+        head, tail = match.groups()
+        return (
+            remainder.startswith(head)
+            and remainder.endswith(tail)
+            and len(remainder) > len(head) + len(tail)
+        )
+    # 前綴比對要求**雙方都是多段路徑**。單段的一方不帶指向性：
+    #   * token 單段（C-99）：`.claude/` 不代表其下每條主張都失效
+    #   * 主張路徑單段（C-100）：`.claude/skills/` 的變動不構成「`.claude`
+    #     這個路徑本身可否為 symlink」(C-62) 的證據。實測 baseline 156 個
+    #     token 中有 26 個命中 C-62，其中 24 個純屬這種往上擴散的噪音
+    #   * 家目錄前綴不算一段（C-123）：`~/.gemini` 同樣是單段
+    if _is_single_segment_path(value) or _is_single_segment_path(path):
+        return False
+    return value.startswith(path + "/") or path.startswith(value + "/")
+
+
 def claims_for_token(token, claims):
-    """找出哪些主張涵蓋這個 token（雙向前綴比對）。
+    """找出哪些主張涵蓋這個 token（雙向前綴比對，含同層單段萬用字元）。
 
     **單段 token 只做等值比對**（C-99）。`_claim_paths()` 早就把單段目錄逐出帳本側的
     比對範圍，理由是「比對範圍過寬會把整個工具目錄底下的異動全部算成同一條主張，
@@ -575,21 +687,8 @@ def claims_for_token(token, claims):
     for claim in claims:
         if not is_current_claim(claim.get("status", "")):
             continue
-        for path in claim["paths"]:
-            if value == path:
-                hits.append(claim)
-                break
-            # 前綴比對要求**雙方都是多段路徑**。單段的一方不帶指向性：
-            #   * token 單段（C-99）：`.claude/` 不代表其下每條主張都失效
-            #   * 主張路徑單段（C-100）：`.claude/skills/` 的變動不構成「`.claude`
-            #     這個路徑本身可否為 symlink」(C-62) 的證據。實測 baseline 156 個
-            #     token 中有 26 個命中 C-62，其中 24 個純屬這種往上擴散的噪音
-            #   * 家目錄前綴不算一段（C-123）：`~/.gemini` 同樣是單段
-            if _is_single_segment_path(value) or _is_single_segment_path(path):
-                continue
-            if value.startswith(path + "/") or path.startswith(value + "/"):
-                hits.append(claim)
-                break
+        if any(_matches_claim_path(value, path) for path in claim["paths"]):
+            hits.append(claim)
     return hits
 
 
@@ -748,7 +847,7 @@ def load_baseline():
 
 
 def report_coverage():
-    """列出每條主張是否有對應的監控 token —— 沒有的就是自動偵測的盲區。"""
+    """列出每條主張與監控 token 的涵蓋關係，區分可觸發告警、僅低訊號記錄與監控盲區。"""
     claims = load_claims()
     baseline = load_baseline()
     tokens = {}
@@ -756,24 +855,30 @@ def report_coverage():
         for token in entry.get("tokens", []):
             tokens.setdefault(_norm_path(token), set()).add(key)
 
-    # 比對規則必須與告警時的歸屬完全一致（C-102）。本函式原本自己內嵌了一份
-    # 寬鬆的雙向前綴比對，於是「有涵蓋」其實包含了**不可能見證該路徑變動**的來源：
-    # 例如 `.agents/ORIGINAL_REQUEST.md`(C-55) 只因為某來源有一個裸 `.agents/` token
-    # 就被算成有涵蓋 —— 但上游改掉那個檔名時，裸 `.agents/` 不會變，監控不會響。
-    # 改為直接呼叫 claims_for_token()，兩邊永遠同一套規則。
-    by_claim = {}
+    # 比對規則必須與告警時的歸屬完全一致（C-102），並依 is_alertable_token() 誠實
+    # 區分「會開 Issue 的可觸發告警」與「只靠一般家目錄見證的低訊號記錄」。
+    alertable_by_claim = {}
+    low_signal_by_claim = {}
     for value, srcs in tokens.items():
+        target = alertable_by_claim if is_alertable_token(value) else low_signal_by_claim
         for claim in claims_for_token(value, claims):
-            by_claim.setdefault(claim["id"], set()).update(srcs)
+            target.setdefault(claim["id"], set()).update(srcs)
 
-    covered, blind = [], []
+    alertable, low_signal, blind = [], [], []
     for claim in claims:
-        hits = by_claim.get(claim["id"], set())
-        (covered if hits else blind).append((claim, sorted(hits)))
+        cid = claim["id"]
+        alert_hits = alertable_by_claim.get(cid, set())
+        low_hits = low_signal_by_claim.get(cid, set())
+        if alert_hits:
+            alertable.append((claim, sorted(alert_hits | low_hits)))
+        elif low_hits:
+            low_signal.append((claim, sorted(low_hits)))
+        else:
+            blind.append((claim, []))
 
     print("# 帳本 ↔ 監控涵蓋率\n")
-    print(f"可自動偵測 {len(covered)} 條／盲區 {len(blind)} 條／"
-          f"共 {len(claims)} 條有路徑的主張\n")
+    print(f"可觸發告警 {len(alertable)} 條／僅低訊號記錄 {len(low_signal)} 條／"
+          f"盲區 {len(blind)} 條／共 {len(claims)} 條有路徑的主張\n")
 
     if blind:
         print("## ⚠️ 監控盲區（路徑異動不會被自動偵測）\n")
@@ -781,8 +886,14 @@ def report_coverage():
             print(f"- **{claim['id']}** `{report_text(claim['label'])}` — 狀態 {report_text(claim['status'])}")
         print()
 
-    print("## ✅ 有監控涵蓋\n")
-    for claim, srcs in covered:
+    if low_signal:
+        print("## ℹ️ 僅低訊號記錄（有來源見證，但屬一般家目錄路徑、不開 Issue）\n")
+        for claim, srcs in low_signal:
+            print(f"- **{claim['id']}** `{claim['label']}` ← {', '.join(srcs)}")
+        print()
+
+    print("## ✅ 可觸發告警（專案層或安裝器關鍵路徑）\n")
+    for claim, srcs in alertable:
         print(f"- **{claim['id']}** `{claim['label']}` ← {', '.join(srcs)}")
 
 
@@ -891,7 +1002,8 @@ def main():
             else:
                 version_notes.append((tool, old, version))
 
-    # ---- 分級降噪：區分高訊號（開 Issue）與低訊號（折疊參考） ----
+    # ---- 分級降噪：區分高訊號（開 Issue）與低訊號（折疊參考、安靜同步基準線） ----
+    opt_in_paths = load_opt_in_paths()
     actionable_changes = []  # (tool, source, added, removed, text)
     low_signal_changes = []  # (tool, source, [(kind, token, reason), ...])
     for tool, source, added, removed, text in changes:
@@ -901,6 +1013,7 @@ def main():
                 tool, source, token, "removed",
                 baseline_sources=baseline_sources,
                 verified_sources=verified_sources,
+                opt_in_paths=opt_in_paths,
             )
             if ok:
                 act_removed.append(token)
@@ -911,6 +1024,7 @@ def main():
                 tool, source, token, "added",
                 baseline_sources=baseline_sources,
                 verified_sources=verified_sources,
+                opt_in_paths=opt_in_paths,
             )
             if ok:
                 act_added.append(token)
@@ -982,8 +1096,7 @@ def main():
                 elsewhere = other_sources(token, baseline_sources, key)
                 if elsewhere:
                     lines.append(f"  > ℹ️ **此路徑在本次之前已存在於** {_srcs(elsewhere)}："
-                                 "不是全新候選，較可能是官方把同一段說明複製或搬到本頁；"
-                                 "該來源的既有分類結論通常可直接沿用（C-101）")
+                                 "並非首次出現於受監控來源，請對照該來源既有分類與本頁新增上下文（C-101）")
                 if is_single_segment(token):
                     lines.append(segment_note)
                 for c in hits:
@@ -1049,7 +1162,7 @@ def main():
         lines.append("")
         if low_count:
             lines.append(f"已檢查 {len(SOURCES)} 個來源、比對 {total} 個路徑 token，無高訊號異動"
-                         f"（另有 {low_count} 項低優先度訊號已收折於下方，不觸發 Issue 或基準線寫入）。")
+                         f"（另有 {low_count} 項低優先度訊號已收折於下方，僅安靜同步基準線，不觸發 Issue）。")
         else:
             lines.append(f"已檢查 {len(SOURCES)} 個來源、比對 {total} 個路徑 token，全數與基準線相符。")
         lines.append("")
@@ -1058,7 +1171,8 @@ def main():
         low_count = sum(len(items) for _t, _s, items in low_signal_changes)
         lines.append(f"<details><summary>低優先度／非告警訊號（共 {low_count} 項：同工具跨頁搬移與一般家目錄）</summary>")
         lines.append("")
-        lines.append("以下異動不影響專案 `.gitignore` 或安裝器路徑，不單獨觸發 Issue 或寫回 baseline。")
+        lines.append("以下異動不影響專案 `.gitignore` 或安裝器路徑，不觸發 Issue；"
+                     "路徑異動會安靜同步回 `last_checked.json`，避免後續週次重複顯示或於他頁暫時失敗時誤報。")
         lines.append("")
         for tool, source, items in low_signal_changes:
             lines.append(f"- `{report_text(tool)}/{report_text(source)}`")
@@ -1102,7 +1216,11 @@ def main():
                "sources": dict(sorted(new_sources.items()))}
     source_set_changed = set(new_sources) != set(baseline_sources)
     meaningful_baseline_change = (
-        is_bootstrap or source_set_changed or bool(actionable_changes) or bool(version_alerts)
+        is_bootstrap
+        or source_set_changed
+        or bool(actionable_changes)
+        or bool(low_signal_changes)
+        or bool(version_alerts)
     )
     baseline_changed = meaningful_baseline_change and payload != raw_baseline
     if baseline_changed and not args.dry_run:
