@@ -641,13 +641,16 @@ def _matches_claim_path(value, path):
     if value == path:
         return True
     # 單層檔名萬用字元（例如 C-76 的 `.github/hooks/*.json`）：
-    # 只比對同層直接子檔，不匹配巢狀子目錄、其他副檔名或裸父目錄。
+    # 匹配同層直接子檔，並比照 C-99／C-100 允許其多段父目錄本身（`.github/hooks`）對應，
+    # 仍嚴格排除巢狀子目錄、其他副檔名、空檔名與單段父目錄。
     if "*" in path:
         if "/" not in path:
             return False
         parent, pattern = path.rsplit("/", 1)
         if "*" in parent:
             return False
+        if value == parent and not _is_single_segment_path(parent):
+            return True
         match = WILDCARD_SEGMENT_RE.fullmatch(pattern)
         if not match or not value.startswith(parent + "/"):
             return False
@@ -669,6 +672,17 @@ def _matches_claim_path(value, path):
     if _is_single_segment_path(value) or _is_single_segment_path(path):
         return False
     return value.startswith(path + "/") or path.startswith(value + "/")
+
+
+def _is_direct_claim_match(value, path):
+    """token 是否為該主張路徑本身的直接見證（等值、子路徑或萬用字元涵蓋），而非僅靠較淺父目錄命中。"""
+    if value == path:
+        return True
+    if "*" in path:
+        return _matches_claim_path(value, path)
+    if _is_single_segment_path(value) or _is_single_segment_path(path):
+        return False
+    return value.startswith(path + "/")
 
 
 def claims_for_token(token, claims):
@@ -855,13 +869,17 @@ def report_coverage():
         for token in entry.get("tokens", []):
             tokens.setdefault(_norm_path(token), set()).add(key)
 
-    # 比對規則必須與告警時的歸屬完全一致（C-102），並依 is_alertable_token() 誠實
-    # 區分「會開 Issue 的可觸發告警」與「只靠一般家目錄見證的低訊號記錄」。
+    # 比對規則必須與告警時的歸屬完全一致（C-102），並誠實區分「具備直接高訊號見證、
+    # 本身路徑異動就會開 Issue」與「僅靠一般家目錄或較淺父目錄間接命中（自身路徑屬低訊號）」。
     alertable_by_claim = {}
     low_signal_by_claim = {}
     for value, srcs in tokens.items():
-        target = alertable_by_claim if is_alertable_token(value) else low_signal_by_claim
+        alertable_tok = is_alertable_token(value)
         for claim in claims_for_token(value, claims):
+            direct = alertable_tok and any(
+                _is_direct_claim_match(value, path) for path in claim["paths"]
+            )
+            target = alertable_by_claim if direct else low_signal_by_claim
             target.setdefault(claim["id"], set()).update(srcs)
 
     alertable, low_signal, blind = [], [], []
@@ -887,7 +905,7 @@ def report_coverage():
         print()
 
     if low_signal:
-        print("## ℹ️ 僅低訊號記錄（有來源見證，但屬一般家目錄路徑、不開 Issue）\n")
+        print("## ℹ️ 僅低訊號記錄（有來源見證，但自身路徑屬低訊號或僅由父目錄間接命中、不直接開 Issue）\n")
         for claim, srcs in low_signal:
             print(f"- **{claim['id']}** `{claim['label']}` ← {', '.join(srcs)}")
         print()
@@ -1080,9 +1098,14 @@ def main():
                 lines.append(f"- ❌ **消失**：`{report_text(token)}`" + (f" →{tag}" if tag else ""))
                 elsewhere = other_sources(token, verified_sources, key)
                 if elsewhere:
-                    lines.append(f"  > ℹ️ **此路徑目前仍出現在** {_srcs(elsewhere)}："
-                                 "它離開的是本頁，不是官方文件整體 —— "
-                                 "原依據未必失效，請先比對該來源（C-101）")
+                    doc_elsewhere = [k for k in elsewhere if not is_changelog_source(k)]
+                    if doc_elsewhere:
+                        lines.append(f"  > ℹ️ **此路徑目前仍出現在** {_srcs(elsewhere)}："
+                                     "它離開的是本頁，不是官方文件整體 —— "
+                                     "原依據未必失效，請先比對該來源（C-101）")
+                    else:
+                        lines.append(f"  > ⚠️ **現行文件頁已無此路徑，僅歷史 changelog 仍有紀錄**（{_srcs(elsewhere)}）："
+                                     "請確認原依據是否仍有效（C-101）")
                 if is_single_segment(token):
                     lines.append(segment_note)
                 for c in hits:

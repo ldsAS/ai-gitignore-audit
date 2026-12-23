@@ -51,6 +51,16 @@ class MonitorWorkflowTests(unittest.TestCase):
         crons = [item["cron"] for item in WORKFLOW["on"]["schedule"]]
         self.assertEqual(["15 1 * * 1"], crons)
 
+    def test_verify_monitor_workflow_watches_gitignore_template_for_opt_ins(self):
+        verify_wf = yaml.load(
+            (ROOT / ".github/workflows/verify-monitor.yml").read_text(encoding="utf-8"),
+            Loader=yaml.BaseLoader,
+        )
+        template_path = "skills/ai-gitignore-audit/assets/gitignore.template"
+        for trigger in ("push", "pull_request"):
+            with self.subTest(trigger=trigger):
+                self.assertIn(template_path, verify_wf["on"][trigger]["paths"])
+
     def test_dispatch_defaults_to_dry_run(self):
         field = WORKFLOW["on"]["workflow_dispatch"]["inputs"]["dry_run"]
         self.assertEqual("boolean", field["type"])

@@ -346,13 +346,17 @@ class ClaimMatchingTests(ClaimFixtureMixin, unittest.TestCase):
         self.assertIn("C-06", self._ids(".claude/skills/verify/SKILL.md"))
         self.assertIn("C-02", self._ids(".claude/settings.json"))
 
-    def test_single_level_wildcard_claim_matches_direct_json_files_only(self):
-        # C-76：`.github/hooks/*.json` 只匹配同層 .json 檔，不匹配巢狀、非 .json 或裸目錄
+    def test_single_level_wildcard_claim_matches_direct_json_and_parent_dir(self):
+        # C-76：`.github/hooks/*.json` 匹配同層 .json 檔與多段父目錄 `.github/hooks/`，
+        # 不匹配巢狀、非 .json、空檔名或單段目錄 `.github/`
         for positive in (
             ".github/hooks/approval.json",
             ".github/hooks/audit.json",
             "/.github/hooks/approval.json",
             ".github/hooks/*.json",
+            ".github/hooks",
+            ".github/hooks/",
+            "/.github/hooks/",
         ):
             with self.subTest(positive=positive):
                 self.assertEqual(["C-76"], self._ids(positive))
@@ -361,11 +365,16 @@ class ClaimMatchingTests(ClaimFixtureMixin, unittest.TestCase):
             ".github/hooks/log-tool-use.cjs",
             ".github/hooks/config.yaml",
             ".github/hooks/.json",
-            ".github/hooks",
-            ".github/hooks/",
+            ".github",
+            ".github/",
         ):
             with self.subTest(negative=negative):
                 self.assertEqual([], self._ids(negative))
+
+        # 單段父目錄的萬用字元主張仍依 C-99 拒絕裸單段目錄命中
+        single_parent_claim = [{"id": "C-999", "paths": [".claude/*.json"], "status": "已驗證"}]
+        self.assertEqual(["C-999"], [c["id"] for c in MONITOR.claims_for_token(".claude/foo.json", single_parent_claim)])
+        self.assertEqual([], MONITOR.claims_for_token(".claude/", single_parent_claim))
 
 
 class Issue12ReplayTests(MonitorRunMixin, unittest.TestCase):
@@ -548,7 +557,8 @@ class TieredSignalFilteringTests(MonitorRunMixin, unittest.TestCase):
         self.assertIn("同工具跨頁搬移", report)
 
     def test_removal_with_only_changelog_remaining_is_high_signal(self):
-        # changelog 是歷史累積紀錄，不能把現行文件頁真正的「消失」壓成低訊號
+        # changelog 是歷史累積紀錄，不能把現行文件頁真正的「消失」壓成低訊號，
+        # 且告警文案須明確說明「現行文件頁已無此路徑，僅歷史 changelog 仍有紀錄」。
         baseline = self._baseline_with(
             [".claude/settings.local.json", ".claude/settings.json"],
             {self.changelog_same_tool: [".claude/settings.local.json"]},
@@ -563,7 +573,63 @@ class TieredSignalFilteringTests(MonitorRunMixin, unittest.TestCase):
         self.assertIn("[SIGNAL: BASELINE_CHANGED]", report)
         self.assertNotEqual(before, after)
         self.assertIn("**消失**：`.claude/settings.local.json`", report)
+        self.assertIn("現行文件頁已無此路徑，僅歷史 changelog 仍有紀錄", report)
         self.assertIn("`claude-code/changelog`", report)
+        self.assertNotIn("它離開的是本頁，不是官方文件整體", report)
+
+    def test_removal_with_other_current_doc_remaining_uses_current_doc_note(self):
+        # 當另一個現行文件頁（非 changelog）仍證實此路徑存在時，使用「它離開的是本頁，不是官方文件整體」文案。
+        # 情境 A：跨工具現行文件頁仍有（codex/skills 仍有 .agents/skills/）
+        baseline_cross = self._baseline_with(
+            [".claude/settings.json", ".agents/skills/"],
+            {self.other_diff_tool: [".agents/skills/"]},
+        )
+        report_cross, _, _ = self._run(
+            baseline=baseline_cross,
+            claims_text=CLAIMS_FIXTURE,
+            source_text=".claude/settings.json",
+            extra_sources={self.other_diff_tool: ".agents/skills/"},
+        )
+        self.assertIn("[SIGNAL: UPDATE_DETECTED]", report_cross)
+        self.assertIn("**消失**：`.agents/skills/`", report_cross)
+        self.assertIn("此路徑目前仍出現在", report_cross)
+        self.assertIn("`codex/skills`", report_cross)
+        self.assertIn("它離開的是本頁，不是官方文件整體", report_cross)
+        self.assertNotIn("現行文件頁已無此路徑", report_cross)
+
+        # 情境 B：同工具 opt-in 路徑從一頁消失，但另一個同工具現行文件頁仍有（高訊號告警＋現行文件文案）
+        baseline_optin = self._baseline_with(
+            [".claude/settings.json", ".claude/launch.json"],
+            {"claude-code/desktop": [".claude/launch.json"]},
+        )
+        report_optin, _, _ = self._run(
+            baseline=baseline_optin,
+            claims_text=CLAIMS_FIXTURE,
+            source_text=".claude/settings.json",
+            extra_sources={"claude-code/desktop": ".claude/launch.json"},
+        )
+        self.assertIn("[SIGNAL: UPDATE_DETECTED]", report_optin)
+        self.assertIn("**消失**：`.claude/launch.json`", report_optin)
+        self.assertIn("它離開的是本頁，不是官方文件整體", report_optin)
+        self.assertIn("`claude-code/desktop`", report_optin)
+        self.assertNotIn("現行文件頁已無此路徑", report_optin)
+
+    def test_c76_directory_removal_flags_claim_in_report(self):
+        # `.github/hooks/` 目錄消失時（即使頁面沒有任何範例 `.json` 檔），報告必須標出 C-76。
+        baseline = self._baseline_with(
+            [".claude/settings.json"],
+            {"copilot/hooks": [".github/hooks/"]},
+        )
+        report, _, _ = self._run(
+            baseline=baseline,
+            claims_text=CLAIMS_FIXTURE,
+            source_text=".claude/settings.json",
+            extra_sources={"copilot/hooks": ".claude/settings.json"},
+        )
+        self.assertIn("[SIGNAL: UPDATE_DETECTED]", report)
+        self.assertIn("- ❌ **消失**：`.github/hooks/` → `C-76`", report)
+        self.assertIn("## 📒 受影響的帳本主張", report)
+        self.assertIn("- **C-76**", report)
 
     def test_addition_to_doc_when_previously_only_in_changelog_is_high_signal_with_factual_note(self):
         # 過去只在 changelog 提過、現在正式進官方文件頁 → 維持高訊號，並附純事實 C-101 註記
@@ -940,6 +1006,64 @@ class CoverageConsistencyTests(unittest.TestCase):
         self.assertNotIn("**C-90**", alert_part)
         self.assertIn("**C-13**", alert_part)
         self.assertIn("antigravity/hooks", alert_part)
+
+    def test_parent_only_witness_does_not_inflate_alertable_coverage(self):
+        # C-82、C-92、C-108 的葉節點路徑在精準安裝器比對下屬低訊號（或未出現在來源中），
+        # 即使父目錄（~/.claude/skills、.claude/skills、~/.codex/skills）可告警，
+        # --coverage 不應把它們算進「可觸發告警」，而應誠實歸入「僅低訊號記錄」。
+        claims_md = """
+| ID | 路徑 | 主張 | 依據 | 取證日 | 版本 | 狀態 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| C-06 | `.claude/skills/` | 需逐案確認 | 官方文件 | 2026-07-29 | — | 已驗證 |
+| C-76 | `.github/hooks/*.json` | 工作區 hooks | 官方文件 | 2026-08-03 | — | 已驗證 |
+| C-82 | `~/.codex/skills/.system/` | Codex 內建系統技能 | 本機實查 | 2026-08-04 | — | 已驗證 |
+| C-92 | `~/.claude/skills/synced/`、`.claude/skills/synced/` | 保留名 | 官方文件 | 2026-08-26 | — | 已驗證 |
+| C-108 | `~/.claude/skills/.trash/` | 回收目錄 | 官方文件 | 2026-09-21 | — | 已驗證 |
+| C-110 | `~/.gemini/config/skills/`、`~/.gemini/antigravity-cli/skills/` | CLI 全域技能 | 官方文件 | 2026-10-01 | — | 已驗證 |
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            claims_path = Path(tmp) / "CLAIMS.md"
+            claims_path.write_text(claims_md, encoding="utf-8", newline="\n")
+            baseline_path = Path(tmp) / "last_checked.json"
+            baseline_path.write_text(
+                json.dumps({
+                    "schema": MONITOR.SCHEMA_VERSION,
+                    "versions": {},
+                    "sources": {
+                        "claude-code/skills": {
+                            "tokens": [
+                                ".claude/skills/",
+                                "~/.claude/skills/",
+                                "~/.claude/skills/synced/",
+                                "~/.claude/skills/.trash/",
+                            ],
+                        },
+                        "codex/changelog": {"tokens": ["~/.codex/skills/"]},
+                        "copilot/hooks": {"tokens": [".github/hooks/"]},
+                        "antigravity/skills": {"tokens": ["~/.gemini/config/skills/"]},
+                    },
+                }, ensure_ascii=False),
+                encoding="utf-8",
+                newline="\n",
+            )
+            output = StringIO()
+            with (
+                mock.patch.object(MONITOR, "CLAIMS_PATH", str(claims_path)),
+                mock.patch.object(MONITOR, "BASELINE_PATH", str(baseline_path)),
+                redirect_stdout(output),
+            ):
+                MONITOR.report_coverage()
+
+        report = output.getvalue()
+        self.assertIn("可觸發告警 3 條／僅低訊號記錄 3 條／盲區 0 條／共 6 條有路徑的主張", report)
+        low_part, alert_part = report.split("## ℹ️ 僅低訊號記錄", 1)[1].split("## ✅ 可觸發告警", 1)
+        for low_id in ("C-82", "C-92", "C-108"):
+            with self.subTest(low_id=low_id):
+                self.assertIn(f"**{low_id}**", low_part)
+                self.assertNotIn(f"**{low_id}**", alert_part)
+        for alert_id in ("C-06", "C-76", "C-110"):
+            with self.subTest(alert_id=alert_id):
+                self.assertIn(f"**{alert_id}**", alert_part)
 
 
 if __name__ == "__main__":
