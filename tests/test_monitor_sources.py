@@ -244,7 +244,7 @@ class DiscoveryManifestTests(unittest.TestCase):
         with (mock.patch.object(MONITOR, "BASELINE_PATH", str(FIXTURES / "monitor-baseline.json")),
               redirect_stdout(out)):
             MONITOR.report_coverage()
-        blind, covered = out.getvalue().split("## ✅ 有監控涵蓋", 1)
+        blind, covered = out.getvalue().split("## ✅ 可觸發告警", 1)
         for claim in ("C-120", "C-121"):
             with self.subTest(claim=claim):
                 self.assertNotIn(f"**{claim}**", blind)

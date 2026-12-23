@@ -10,7 +10,7 @@
 
 ```text
 skills/ai-gitignore-audit/
-├── SKILL.md                     # 核心五階段審查流程（維持精簡 ~8–10 KB，不硬編碼單一工具函式名）
+├── SKILL.md                     # 核心五階段審查流程（維持精簡約 14 KB，不硬編碼單一工具函式名）
 ├── assets/
 │   └── gitignore.template       # 唯一真相來源：標準化 .gitignore 範本
 └── references/

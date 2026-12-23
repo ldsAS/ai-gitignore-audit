@@ -45,6 +45,7 @@ class MonitorRunMixin:
         baseline=None,
         claims_text=None,
         extra_sources=None,
+        template_path=None,
     ):
         temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(temp_dir.cleanup)
@@ -81,9 +82,11 @@ class MonitorRunMixin:
 
         argv = ["check_updates.py"] + (["--dry-run"] if dry_run else [])
         output = StringIO()
+        effective_template = MONITOR.TEMPLATE_PATH if template_path is None else str(template_path)
         with (
             mock.patch.object(MONITOR, "BASELINE_PATH", str(baseline_path)),
             mock.patch.object(MONITOR, "CLAIMS_PATH", str(claims_path)),
+            mock.patch.object(MONITOR, "TEMPLATE_PATH", effective_template),
             mock.patch.object(MONITOR, "SOURCES", sources),
             mock.patch.object(MONITOR, "NPM_PACKAGES", {"claude-code": "example"}),
             mock.patch.object(MONITOR, "ALERT_LEVEL", {}),
@@ -306,6 +309,7 @@ CLAIMS_FIXTURE = """
 | C-06 | `.claude/skills/` | 需逐案確認 | 官方文件 | 2026-07-29 | — | 已驗證 |
 | C-62 | `.claude`（路徑本身作為 symlink） | 不要提交 symlink | 官方 CHANGELOG | 2026-08-03 | — | 已驗證 |
 | C-23 | `.geminiignore` | 與 .gitignore 同性質 | 官方文件 | 2026-07-30 | — | 已驗證 |
+| C-76 | `.github/hooks/*.json` | Copilot 工作區 hooks | 官方文件 | 2026-08-03 | — | 已驗證 |
 """
 
 
@@ -341,6 +345,27 @@ class ClaimMatchingTests(ClaimFixtureMixin, unittest.TestCase):
     def test_multi_segment_tokens_keep_bidirectional_prefix_matching(self):
         self.assertIn("C-06", self._ids(".claude/skills/verify/SKILL.md"))
         self.assertIn("C-02", self._ids(".claude/settings.json"))
+
+    def test_single_level_wildcard_claim_matches_direct_json_files_only(self):
+        # C-76：`.github/hooks/*.json` 只匹配同層 .json 檔，不匹配巢狀、非 .json 或裸目錄
+        for positive in (
+            ".github/hooks/approval.json",
+            ".github/hooks/audit.json",
+            "/.github/hooks/approval.json",
+            ".github/hooks/*.json",
+        ):
+            with self.subTest(positive=positive):
+                self.assertEqual(["C-76"], self._ids(positive))
+        for negative in (
+            ".github/hooks/sub/approval.json",
+            ".github/hooks/log-tool-use.cjs",
+            ".github/hooks/config.yaml",
+            ".github/hooks/.json",
+            ".github/hooks",
+            ".github/hooks/",
+        ):
+            with self.subTest(negative=negative):
+                self.assertEqual([], self._ids(negative))
 
 
 class Issue12ReplayTests(MonitorRunMixin, unittest.TestCase):
@@ -453,9 +478,10 @@ class HomePrefixSegmentTests(unittest.TestCase):
 
 
 class TieredSignalFilteringTests(MonitorRunMixin, unittest.TestCase):
-    """分級降噪：壓掉同工具跨頁搬移與一般家目錄雜訊，保留專案層與安裝器關鍵路徑告警。"""
+    """分級降噪：壓掉同工具現行文件跨頁搬移與一般家目錄雜訊，保留專案層、opt-in 與安裝器關鍵路徑告警。"""
 
-    other_same_tool = "claude-code/changelog"
+    other_same_tool = "claude-code/skills"
+    changelog_same_tool = "claude-code/changelog"
     other_diff_tool = "codex/skills"
 
     def _baseline_with(self, primary_tokens, extras):
@@ -465,8 +491,8 @@ class TieredSignalFilteringTests(MonitorRunMixin, unittest.TestCase):
             baseline["sources"][k] = {"tokens": v}
         return baseline
 
-    def test_same_tool_cross_page_addition_is_low_signal_no_issue_or_baseline_write(self):
-        # 重現 Issue #65／#66 同型情境：同工具他頁早已有此路徑
+    def test_same_tool_cross_page_addition_is_low_signal_and_syncs_baseline_quietly(self):
+        # 同工具現行文件他頁早已有此路徑 → 低訊號（不開 Issue），但安靜同步回 baseline
         baseline = self._baseline_with(
             [".claude/settings.json"],
             {self.other_same_tool: [".claude/commands/frontend/component.md"]},
@@ -477,30 +503,115 @@ class TieredSignalFilteringTests(MonitorRunMixin, unittest.TestCase):
             source_text=".claude/settings.json .claude/commands/frontend/component.md",
             extra_sources={self.other_same_tool: ".claude/commands/frontend/component.md"},
         )
-        self.assertNoUpdateSignals(report)
-        self.assertEqual(before, after)
+        self.assertNotIn("[SIGNAL: UPDATE_DETECTED]", report)
+        self.assertIn("[SIGNAL: BASELINE_CHANGED]", report)
+        self.assertNotEqual(before, after)
+        self.assertIn(
+            ".claude/commands/frontend/component.md",
+            json.loads(after)["sources"][self.source_key]["tokens"],
+        )
         self.assertIn("## ✅ 無異動", report)
         self.assertIn("低優先度／非告警訊號", report)
         self.assertIn("同工具跨頁搬移", report)
         self.assertIn("`.claude/commands/frontend/component.md`", report)
 
-    def test_same_tool_cross_page_removal_is_low_signal_when_other_source_verified(self):
+        # dry-run 模式即使有低訊號也不得寫回 baseline
+        dry_report, dry_before, dry_after = self._run(
+            baseline=baseline,
+            claims_text=CLAIMS_FIXTURE,
+            source_text=".claude/settings.json .claude/commands/frontend/component.md",
+            extra_sources={self.other_same_tool: ".claude/commands/frontend/component.md"},
+            dry_run=True,
+        )
+        self.assertNotIn("[SIGNAL: UPDATE_DETECTED]", dry_report)
+        self.assertIn("[SIGNAL: BASELINE_CHANGED]", dry_report)
+        self.assertEqual(dry_before, dry_after)
+
+    def test_same_tool_cross_page_removal_is_low_signal_when_other_current_doc_verified(self):
         baseline = self._baseline_with(
-            [".claude/", ".claude/settings.json"],
-            {self.other_same_tool: [".claude/"]},
+            [".claude/settings.local.json", ".claude/settings.json"],
+            {self.other_same_tool: [".claude/settings.local.json"]},
         )
         report, before, after = self._run(
             baseline=baseline,
             claims_text=CLAIMS_FIXTURE,
             source_text=".claude/settings.json",
-            extra_sources={self.other_same_tool: ".claude/"},
+            extra_sources={self.other_same_tool: ".claude/settings.local.json"},
         )
-        self.assertNoUpdateSignals(report)
-        self.assertEqual(before, after)
+        self.assertNotIn("[SIGNAL: UPDATE_DETECTED]", report)
+        self.assertIn("[SIGNAL: BASELINE_CHANGED]", report)
+        self.assertNotEqual(before, after)
+        self.assertNotIn(
+            ".claude/settings.local.json",
+            json.loads(after)["sources"][self.source_key]["tokens"],
+        )
         self.assertIn("同工具跨頁搬移", report)
 
+    def test_removal_with_only_changelog_remaining_is_high_signal(self):
+        # changelog 是歷史累積紀錄，不能把現行文件頁真正的「消失」壓成低訊號
+        baseline = self._baseline_with(
+            [".claude/settings.local.json", ".claude/settings.json"],
+            {self.changelog_same_tool: [".claude/settings.local.json"]},
+        )
+        report, before, after = self._run(
+            baseline=baseline,
+            claims_text=CLAIMS_FIXTURE,
+            source_text=".claude/settings.json",
+            extra_sources={self.changelog_same_tool: ".claude/settings.local.json"},
+        )
+        self.assertIn("[SIGNAL: UPDATE_DETECTED]", report)
+        self.assertIn("[SIGNAL: BASELINE_CHANGED]", report)
+        self.assertNotEqual(before, after)
+        self.assertIn("**消失**：`.claude/settings.local.json`", report)
+        self.assertIn("`claude-code/changelog`", report)
+
+    def test_addition_to_doc_when_previously_only_in_changelog_is_high_signal_with_factual_note(self):
+        # 過去只在 changelog 提過、現在正式進官方文件頁 → 維持高訊號，並附純事實 C-101 註記
+        baseline = self._baseline_with(
+            [".claude/settings.json"],
+            {self.changelog_same_tool: [".claude/new-feature.json"]},
+        )
+        report, before, after = self._run(
+            baseline=baseline,
+            claims_text=CLAIMS_FIXTURE,
+            source_text=".claude/settings.json .claude/new-feature.json",
+            extra_sources={self.changelog_same_tool: ".claude/new-feature.json"},
+        )
+        self.assertIn("[SIGNAL: UPDATE_DETECTED]", report)
+        self.assertIn("[SIGNAL: BASELINE_CHANGED]", report)
+        self.assertNotEqual(before, after)
+        self.assertIn("**新增**：`.claude/new-feature.json`", report)
+        self.assertIn("此路徑在本次之前已存在於", report)
+        self.assertIn("並非首次出現於受監控來源", report)
+        self.assertNotIn("較可能", report)
+
+    def test_changelog_addition_already_in_current_doc_is_low_signal_while_brand_new_alerts(self):
+        # changelog 提到現行文件已有的路徑 → 低訊號；changelog 出現全新路徑 → 仍為高訊號
+        baseline = self._baseline_with(
+            [".claude/settings.json"],
+            {self.changelog_same_tool: [".claude/hooks/"]},
+        )
+        report, _, _ = self._run(
+            baseline=baseline,
+            claims_text=CLAIMS_FIXTURE,
+            source_text=".claude/settings.json",
+            extra_sources={self.changelog_same_tool: ".claude/hooks/ .claude/settings.json"},
+        )
+        self.assertNotIn("[SIGNAL: UPDATE_DETECTED]", report)
+        self.assertIn("[SIGNAL: BASELINE_CHANGED]", report)
+        self.assertIn("同工具跨頁搬移", report)
+
+        brand_new_report, _, _ = self._run(
+            baseline=baseline,
+            claims_text=CLAIMS_FIXTURE,
+            source_text=".claude/settings.json",
+            extra_sources={self.changelog_same_tool: ".claude/hooks/ .claude/brand-new-v3.json"},
+        )
+        self.assertIn("[SIGNAL: UPDATE_DETECTED]", brand_new_report)
+        self.assertIn("**新增**：`.claude/brand-new-v3.json`", brand_new_report)
+
     def test_cross_tool_addition_still_alerts_and_annotates_other_tool(self):
-        # 不同工具之間出現同一路徑仍是高訊號，並附 C-101 跨來源註記
+        # 不同工具之間出現同一路徑仍是高訊號，並附純事實 C-101 跨來源註記
         baseline = self._baseline_with(
             [".claude/settings.json"],
             {self.other_diff_tool: [".agents/skills/"]},
@@ -516,9 +627,90 @@ class TieredSignalFilteringTests(MonitorRunMixin, unittest.TestCase):
         self.assertNotEqual(before, after)
         self.assertIn("**新增**：`.agents/skills/`", report)
         self.assertIn("此路徑在本次之前已存在於", report)
+        self.assertIn("並非首次出現於受監控來源", report)
+        self.assertNotIn("較可能", report)
         self.assertIn("`codex/skills`", report)
 
-    def test_general_home_path_change_is_low_signal_no_alert(self):
+    def test_load_opt_in_paths_reads_exact_core_opt_ins_from_real_template(self):
+        self.assertEqual(
+            frozenset({".agents/agents", ".agents/hooks.json", ".claude/launch.json"}),
+            MONITOR.load_opt_in_paths(),
+        )
+
+    def test_opt_in_paths_bypass_same_tool_cross_page_dedup(self):
+        # C-44 (.agents/hooks.json)、C-54 (.agents/agents/)、C-83 (.claude/launch.json)
+        # 在同工具現行文件跨頁新增或消失時仍維持高訊號；已放行的 .agents/agents.json 則正常降噪。
+        opt_ins = MONITOR.load_opt_in_paths()
+        cases = (
+            ("antigravity", "rules", "antigravity/hooks", ".agents/hooks.json"),
+            ("antigravity", "rules", "antigravity/subagents", ".agents/agents/"),
+            ("antigravity", "rules", "antigravity/subagents", ".agents/agents/reviewer/agent.json"),
+            ("claude-code", "settings", "claude-code/desktop", ".claude/launch.json"),
+        )
+        for tool, source, other, token in cases:
+            for kind in ("added", "removed"):
+                with self.subTest(token=token, kind=kind):
+                    ok, reason = MONITOR.classify_token_change(
+                        tool, source, token, kind,
+                        baseline_sources={other: {"tokens": [token]}},
+                        verified_sources={other: {"tokens": [token]}},
+                        opt_in_paths=opt_ins,
+                    )
+                    self.assertTrue(ok)
+                    self.assertIsNone(reason)
+
+        # 已正式放行的 .agents/agents.json（C-121）非 opt-in，仍套用跨頁降噪
+        ok, reason = MONITOR.classify_token_change(
+            "antigravity", "subagents", ".agents/agents.json", "added",
+            baseline_sources={"antigravity/customization-discovery": {"tokens": [".agents/agents.json"]}},
+            verified_sources={"antigravity/customization-discovery": {"tokens": [".agents/agents.json"]}},
+            opt_in_paths=opt_ins,
+        )
+        self.assertFalse(ok)
+        self.assertIn("同工具跨頁搬移", reason)
+
+    def test_issue_60_replay_pre_c124_template_alerts_and_current_template_deduplicates(self):
+        # 重播舊倉庫 Issue #60（2026-12-14，8 項異動）：
+        # customization-discovery 在 11/10 已有 .gemini/config.json、.agents/skills.json、.agents/agents.json，
+        # 12/14 官方在 skills／subagents／rules 三頁補上這組設定與 ~/.gemini/config/*.json。
+        baseline = {
+            "schema": MONITOR.SCHEMA_VERSION,
+            "versions": {"claude-code": "2.1.232", "antigravity": "2.8.1"},
+            "sources": {
+                self.source_key: {"tokens": [".claude/settings.json"]},
+                "antigravity/customization-discovery": {
+                    "tokens": [".gemini/config.json", ".agents/skills.json", ".agents/agents.json"],
+                },
+                "antigravity/skills": {"tokens": [".agents/skills/"]},
+                "antigravity/subagents": {"tokens": [".agents/agents/"]},
+                "antigravity/rules": {"tokens": [".agents/rules/"]},
+            },
+        }
+        extras = {
+            "antigravity/customization-discovery": ".gemini/config.json .agents/skills.json .agents/agents.json",
+            "antigravity/skills": ".agents/skills/ .agents/skills.json .gemini/config.json ~/.gemini/config/skills.json",
+            "antigravity/subagents": ".agents/agents/ .agents/agents.json .gemini/config.json ~/.gemini/config/agents.json",
+            "antigravity/rules": ".agents/rules/ .gemini/config.json ~/.gemini/config/rules.json",
+        }
+        # 情境 A：套用 2026-12-14 當時（C-116 註解式 opt-in `# !.gemini/config.json`）範本 → 高訊號告警
+        with tempfile.TemporaryDirectory() as tmp:
+            pre_c124 = Path(tmp) / "gitignore.template"
+            pre_c124.write_text("# !.gemini/config.json\n# !.agents/hooks.json\n", encoding="utf-8")
+            report_pre, _, _ = self._run(
+                baseline=baseline, extra_sources=extras, template_path=pre_c124,
+            )
+        self.assertIn("[SIGNAL: UPDATE_DETECTED]", report_pre)
+        self.assertEqual(3, report_pre.count("**新增**：`.gemini/config.json`"))
+        self.assertNotIn("**新增**：`~/.gemini/config/skills.json`", report_pre)
+
+        # 情境 B：套用現行（C-124 已預設放行 `!.gemini/config.json`）範本 → 全數低訊號（預期）
+        report_now, before_now, after_now = self._run(baseline=baseline, extra_sources=extras)
+        self.assertNotIn("[SIGNAL: UPDATE_DETECTED]", report_now)
+        self.assertIn("[SIGNAL: BASELINE_CHANGED]", report_now)
+        self.assertNotEqual(before_now, after_now)
+        self.assertIn("共 8 項", report_now)
+
+    def test_general_home_path_change_is_low_signal_and_syncs_baseline_quietly(self):
         # 一般家目錄快取／內部路徑不影響專案 .gitignore 或安裝器
         baseline = self._baseline_with(["~/.claude/sessions/"], {})
         report, before, after = self._run(
@@ -526,27 +718,105 @@ class TieredSignalFilteringTests(MonitorRunMixin, unittest.TestCase):
             claims_text=HOME_CLAIMS_FIXTURE,
             source_text="~/.claude/sessions/ ~/.claude/paste-cache/ ~/.gemini/config/mcp_config.json",
         )
-        self.assertNoUpdateSignals(report)
-        self.assertEqual(before, after)
+        self.assertNotIn("[SIGNAL: UPDATE_DETECTED]", report)
+        self.assertIn("[SIGNAL: BASELINE_CHANGED]", report)
+        self.assertNotEqual(before, after)
         self.assertIn("低優先度／非告警訊號", report)
         self.assertIn("一般家目錄路徑", report)
         self.assertIn("`~/.claude/paste-cache/`", report)
 
-    def test_installer_home_skill_path_change_still_alerts(self):
-        # 安裝器依賴的關鍵家目錄路徑（如 ~/.gemini/config/skills/）異動仍為高訊號
+    def test_installer_home_exact_match_alerts_while_subpaths_stay_low_signal(self):
+        # 6 個安裝器目錄本身（含尾斜線與 $HOME/ 寫法）仍為高訊號；其下範例或 .trash/ 子路徑歸低訊號
+        for exact in (
+            "~/.claude/skills",
+            "~/.claude/skills/",
+            "$HOME/.agents/skills/",
+            "~/.gemini/config/skills/",
+            "~/.gemini/antigravity/skills/",
+            "~/.codex/skills/",
+            "~/.copilot/skills/",
+        ):
+            with self.subTest(exact=exact):
+                self.assertTrue(MONITOR.is_installer_home_token(exact))
+        for subpath in (
+            "~/.claude/skills/render-chart/",
+            "~/.claude/skills/summarize-changes/SKILL.md",
+            "~/.claude/skills/.trash/",
+            "~/.claude/skills/synced/",
+            "~/.agents/skills/demo/",
+        ):
+            with self.subTest(subpath=subpath):
+                self.assertFalse(MONITOR.is_installer_home_token(subpath))
+
+        # 端對端驗證：新增 ~/.gemini/config/skills/ 告警，但 ~/.claude/skills/render-chart/ 歸低訊號
         baseline = self._baseline_with([".claude/settings.json"], {})
-        report, before, after = self._run(
+        report_hit, _, _ = self._run(
             baseline=baseline,
             claims_text=HOME_CLAIMS_FIXTURE,
             source_text=".claude/settings.json ~/.gemini/config/skills/",
         )
-        self.assertIn("[SIGNAL: UPDATE_DETECTED]", report)
-        self.assertIn("[SIGNAL: BASELINE_CHANGED]", report)
-        self.assertNotEqual(before, after)
-        self.assertIn("**新增**：`~/.gemini/config/skills/` → `C-110`", report)
+        self.assertIn("[SIGNAL: UPDATE_DETECTED]", report_hit)
+        self.assertIn("**新增**：`~/.gemini/config/skills/` → `C-110`", report_hit)
+
+        report_sub, _, _ = self._run(
+            baseline=baseline,
+            claims_text=HOME_CLAIMS_FIXTURE,
+            source_text=".claude/settings.json ~/.claude/skills/render-chart/ ~/.claude/skills/.trash/",
+        )
+        self.assertNotIn("[SIGNAL: UPDATE_DETECTED]", report_sub)
+        self.assertIn("[SIGNAL: BASELINE_CHANGED]", report_sub)
+        self.assertIn("`~/.claude/skills/render-chart/`", report_sub)
+
+    def test_low_signal_persisted_prevents_false_removal_when_sibling_fails_next_week(self):
+        # III-2 回歸：第 1 週低訊號移除安靜寫回 baseline 後，第 2 週他頁暫時失敗不會誤報「消失」
+        baseline_week1 = self._baseline_with(
+            [".claude/rules/", ".claude/settings.json"],
+            {self.other_same_tool: [".claude/rules/"]},
+        )
+        report1, _, after1 = self._run(
+            baseline=baseline_week1,
+            source_text=".claude/settings.json",
+            extra_sources={self.other_same_tool: ".claude/rules/"},
+        )
+        self.assertNotIn("[SIGNAL: UPDATE_DETECTED]", report1)
+        self.assertIn("[SIGNAL: BASELINE_CHANGED]", report1)
+
+        report2, _, _ = self._run(
+            baseline=json.loads(after1),
+            source_text=".claude/settings.json",
+            extra_sources={self.other_same_tool: RuntimeError("transient 503")},
+        )
+        self.assertIn("[SIGNAL: CHECK_FAILED]", report2)
+        self.assertNotIn("[SIGNAL: UPDATE_DETECTED]", report2)
+        self.assertNotIn("**消失**：`.claude/rules/`", report2)
+
+    def test_bare_home_token_full_report_stays_low_signal_without_child_claim_fanout(self):
+        # C-123 新分級契約下的完整 main() 報告回歸（對應舊倉庫 Issue #51 裸 ~/.gemini 情境）
+        baseline = self._baseline_with([".claude/settings.json"], {})
+        report_add, _, after_add = self._run(
+            baseline=baseline,
+            claims_text=HOME_CLAIMS_FIXTURE,
+            source_text=".claude/settings.json ~/.gemini",
+        )
+        self.assertNotIn("[SIGNAL: UPDATE_DETECTED]", report_add)
+        self.assertIn("[SIGNAL: BASELINE_CHANGED]", report_add)
+        self.assertIn("低優先度／非告警訊號", report_add)
+        self.assertIn("`~/.gemini`", report_add)
+        self.assertNotIn("受影響的帳本主張", report_add)
+        for child_claim in ("C-24", "C-110", "C-112"):
+            self.assertNotIn(child_claim, report_add)
+
+        report_rm, _, _ = self._run(
+            baseline=json.loads(after_add),
+            claims_text=HOME_CLAIMS_FIXTURE,
+            source_text=".claude/settings.json",
+        )
+        self.assertNotIn("[SIGNAL: UPDATE_DETECTED]", report_rm)
+        self.assertIn("`~/.gemini`", report_rm)
+        self.assertNotIn("受影響的帳本主張", report_rm)
 
     def test_failed_same_tool_other_source_cannot_suppress_removal_alert(self):
-        # 同工具另一來源失敗時，不能被當作「目前仍存在」來壓低移除告警
+        # 同工具另一現行文件來源失敗時，不能被當作「目前仍存在」來壓低移除告警
         token = ".claude/hooks/"
         baseline = self._baseline_with(
             [token, ".claude/settings.json"],
@@ -587,7 +857,7 @@ class TieredSignalFilteringTests(MonitorRunMixin, unittest.TestCase):
         self.assertIn("**新增**：`.claude/brand-new.json`", report)
         self.assertNotIn("此路徑在本次之前已存在於", report)
 
-    def test_bare_home_token_does_not_count_as_coverage(self):
+    def test_bare_home_token_does_not_count_as_coverage_and_splits_low_signal(self):
         temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(temp_dir.cleanup)
         claims_path = Path(temp_dir.name) / "CLAIMS.md"
@@ -595,20 +865,27 @@ class TieredSignalFilteringTests(MonitorRunMixin, unittest.TestCase):
         baseline_path = Path(temp_dir.name) / "last_checked.json"
         baseline_path.write_text(json.dumps({
             "schema": MONITOR.SCHEMA_VERSION, "versions": {},
-            "sources": {self.source_key: {"tokens": ["~/.gemini", "~/.claude/sessions/"]}},
+            "sources": {self.source_key: {
+                "tokens": ["~/.gemini", "~/.claude/sessions/", "~/.gemini/config/skills/"],
+            }},
         }), encoding="utf-8", newline="\n")
         output = StringIO()
         with (mock.patch.object(MONITOR, "CLAIMS_PATH", str(claims_path)),
               mock.patch.object(MONITOR, "BASELINE_PATH", str(baseline_path)),
               redirect_stdout(output)):
             MONITOR.report_coverage()
-        blind, covered = output.getvalue().split("## ✅ 有監控涵蓋", 1)
-        for claim in ("C-24", "C-110", "C-112"):
-            with self.subTest(claim=claim):
-                self.assertIn(f"**{claim}**", blind)
+        report = output.getvalue()
+        self.assertIn("可觸發告警 1 條／僅低訊號記錄 2 條／盲區 2 條／共 5 條有路徑的主張", report)
+        blind_part, rest = report.split("## ℹ️ 僅低訊號記錄", 1)
+        low_part, alert_part = rest.split("## ✅ 可觸發告警", 1)
+        for claim in ("C-24", "C-112"):
+            with self.subTest(bucket="blind", claim=claim):
+                self.assertIn(f"**{claim}**", blind_part)
         for claim in ("C-901", "C-90"):
-            with self.subTest(claim=claim):
-                self.assertIn(f"**{claim}**", covered)
+            with self.subTest(bucket="low_signal", claim=claim):
+                self.assertIn(f"**{claim}**", low_part)
+                self.assertNotIn(f"**{claim}**", alert_part)
+        self.assertIn("**C-110**", alert_part)
 
 
 class CoverageConsistencyTests(unittest.TestCase):
@@ -619,6 +896,7 @@ class CoverageConsistencyTests(unittest.TestCase):
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | C-41 | `.agents/AGENTS.md` | 實查確認不存在 | 實機 | 2026-08-04 | — | 已驗證 |
 | C-13 | `.agents/skills/` | 逐層往上掃 | 官方文件 | 2026-07-29 | — | 已驗證 |
+| C-90 | `~/.claude/sessions/` | 家目錄狀態 | 官方文件 | 2026-08-26 | — | 已驗證 |
 """
 
     def _coverage(self):
@@ -631,7 +909,10 @@ class CoverageConsistencyTests(unittest.TestCase):
             json.dumps({
                 "schema": MONITOR.SCHEMA_VERSION,
                 "versions": {},
-                "sources": {"antigravity/hooks": {"tokens": [".agents/", ".agents/skills/"]}},
+                "sources": {
+                    "antigravity/hooks": {"tokens": [".agents/", ".agents/skills/"]},
+                    "claude-code/changelog": {"tokens": ["~/.claude/sessions/"]},
+                },
             }, ensure_ascii=False),
             encoding="utf-8",
             newline="\n",
@@ -647,16 +928,18 @@ class CoverageConsistencyTests(unittest.TestCase):
 
     def test_a_bare_directory_token_does_not_count_as_covering_a_file_claim(self):
         report = self._coverage()
-        self.assertIn("盲區 1 條", report)
+        self.assertIn("可觸發告警 1 條／僅低訊號記錄 1 條／盲區 1 條／共 3 條有路徑的主張", report)
         blind = report.split("監控盲區", 1)[1].split("## ", 1)[0]
         self.assertIn("C-41", blind)
         self.assertNotIn("C-13", blind)
 
     def test_an_exactly_named_path_is_still_covered(self):
         report = self._coverage()
-        covered = report.split("有監控涵蓋", 1)[1]
-        self.assertIn("**C-13**", covered)
-        self.assertIn("antigravity/hooks", covered)
+        low_part, alert_part = report.split("## ℹ️ 僅低訊號記錄", 1)[1].split("## ✅ 可觸發告警", 1)
+        self.assertIn("**C-90**", low_part)
+        self.assertNotIn("**C-90**", alert_part)
+        self.assertIn("**C-13**", alert_part)
+        self.assertIn("antigravity/hooks", alert_part)
 
 
 if __name__ == "__main__":

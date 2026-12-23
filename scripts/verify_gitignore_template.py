@@ -86,7 +86,7 @@ CASES = [
     # --- Antigravity .gemini/ 專案設定（C-20、C-124；獨立 Gemini CLI 已移出核心範圍）---
     (".gemini/config.json", False),                    # C-124 共用 repo 的個人資料夾設定
     (".gemini/config.json.bak", True),                 # 精準放行，不擴及備份
-    (".gemini/settings.json", True),                   # 純 Gemini CLI 規則已移出預設範本（註解 opt-in）
+    (".gemini/settings.json", True),                   # 純 Gemini CLI 規則已移出預設範本（需自行補上）
     (".gemini/skills/thirdparty/SKILL.md", True),
     (".gemini/cache/x", True),
     # --- Codex（C-10～C-17）---

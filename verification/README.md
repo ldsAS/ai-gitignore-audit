@@ -20,15 +20,17 @@
 
 為了兼顧「掌握自己使用的 AI 工具機制異動」與「避免一人維護被假告警洗版」，`scripts/check_updates.py` 將偵測到的路徑變化分為兩級：
 
-1. **高訊號（Actionable → 觸發 `[SIGNAL: UPDATE_DETECTED]` 開 Issue 並更新 baseline）**：
-   - **專案層真正新增或消失的路徑**（非家目錄，且不屬於同工具其他來源已有的跨頁搬移／複製）；
-   - **安裝器關鍵家目錄路徑**（`~/.claude/skills`、`~/.agents/skills`、`~/.gemini/config/skills`、`~/.gemini/antigravity/skills`、`~/.codex/skills`、`~/.copilot/skills`）的真正新增或消失；
+1. **高訊號（Actionable → 觸發 `[SIGNAL: UPDATE_DETECTED]` 開 Issue、執行 AI 摘要並更新 baseline）**：
+   - **專案層真正新增或消失的路徑**（非家目錄，且不屬於同工具其他現行文件頁已有的跨頁搬移／複製；`*/changelog` 屬歷史累積紀錄，不參與跨頁去重）；
+   - **範本預設註解（Opt-in）待確認路徑**（動態讀取 `assets/gitignore.template` 中的獨立 `# !<path>` 規則，目前為 `.agents/hooks.json`、`.agents/agents/`、`.claude/launch.json`）：即使同工具他頁已有，仍維持高訊號，避免漏接新用途說明；
+   - **安裝器關鍵家目錄路徑**（精準比對 6 個目錄：`~/.claude/skills`、`~/.agents/skills`、`~/.gemini/config/skills`、`~/.gemini/antigravity/skills`、`~/.codex/skills`、`~/.copilot/skills`，不含其下範例或暫存子路徑）的真正新增或消失；
    - **主版號（major）跨越**；
    - **來源抓取或結構解析失敗**（觸發 `[SIGNAL: CHECK_FAILED]`）。
-2. **低訊號（Informational → 收折在報告內 `<details>` 區塊，不單獨開 Issue 或寫回 baseline）**：
-   - **同工具跨頁搬移／複製**：同一工具內另一個來源早已有（新增時）或本輪仍已證實存在（消失時）的相同路徑；
-   - **一般家目錄快取／內部路徑**：非安裝器關鍵路徑的 `~/` 或 `$HOME/` 異動；
+2. **低訊號（Informational → 收折在報告內 `<details>` 區塊，不開 Issue、不跑 AI 摘要）**：
+   - **同工具現行文件跨頁搬移／複製**：同一工具內另一個非 changelog 來源早已有（新增時）或本輪仍已證實存在（消失時）的非 opt-in 路徑；
+   - **一般家目錄快取／範例／內部路徑**：非上述 6 個安裝器目錄精準比對的 `~/` 或 `$HOME/` 異動；
    - **patch / minor 版本跳動**。
+   - **基準線寫回策略**：低訊號**路徑異動**會輸出 `[SIGNAL: BASELINE_CHANGED]`（不輸出 `[SIGNAL: UPDATE_DETECTED]`），於每週排程安靜同步回 `scripts/last_checked.json`，避免後續週次重複顯示或在他頁暫時失敗時誤報「消失」；純 patch / minor 版本變動則不單獨寫回基準線。
 
 > 📌 排程頻率為**每週一 UTC 01:15（台灣時間 09:15）**；手動透過 `workflow_dispatch` 觸發時預設 `dry_run: true`（不開 Issue、不寫回 baseline）。
 

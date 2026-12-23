@@ -15,7 +15,7 @@
 - **本技能的核心作法**：
   1. **五階段審查流程**（診斷 → 逐檔審查 → 報告確認 → 執行與 `git check-ignore --no-index` 邊界驗證 → 按需處理跨平台行尾／`fileMode`）。
   2. **三方比對機制**：以專案內的 `git-tracking/MASTER.md` 作為跨工具單一真相來源，只報告不一致處。
-  3. **漸進式揭露（Progressive Disclosure）**：主檔 [`SKILL.md`](./skills/ai-gitignore-audit/SKILL.md) 保持精簡（~8–10 KB），範本與長文拆至 `assets/` 與 `references/` 按需載入。
+  3. **漸進式揭露（Progressive Disclosure）**：主檔 [`SKILL.md`](./skills/ai-gitignore-audit/SKILL.md) 保持精簡（約 14 KB、約 170 行），範本與長文拆至 `assets/` 與 `references/` 按需載入。
   4. **自動化邊界驗證**：[`scripts/verify_gitignore_template.py`](./scripts/verify_gitignore_template.py) 直接以 `git check-ignore --no-index` 實測範本與本 repo 自己的 `.gitignore`。
 
 ---
@@ -95,8 +95,8 @@ cd ai-gitignore-audit
 
 - **範本邊界 CI**：[`verify-template.yml`](./.github/workflows/verify-template.yml) 於每次改動執行 `python scripts/verify_gitignore_template.py`，防止 `.gitignore` 行尾註解或目錄白名單靜默失效。
 - **每週上游監控雷達**：[`check-updates.yml`](./.github/workflows/check-updates.yml) 每週一（UTC 01:15）檢查四大核心工具的 29 個官方文件來源與版本，採**分級降噪**策略：
-  - **高訊號（開 Issue＋AI 摘要）**：專案層真正新增／消失路徑、安裝器關鍵家目錄路徑、major 版號跨越或來源失效。
-  - **低訊號（收折呈現、不單獨開 Issue）**：同工具跨頁搬移複製、一般家目錄快取檔異動、patch／minor 版號更新。
+  - **高訊號（開 Issue＋AI 摘要）**：專案層真正新增／消失路徑（`*/changelog` 不壓抑告警，範本註解式 opt-in 路徑免除跨頁降噪）、6 個安裝器關鍵家目錄精準異動、major 版號跨越或來源失效。
+  - **低訊號（收折呈現、不開 Issue 與 AI 摘要）**：同工具現行文件跨頁搬移、一般家目錄快取／範例路徑異動（每週安靜同步回 baseline 防誤報），以及 patch／minor 版號更新。
 
 詳細規則見 [`verification/README.md`](./verification/README.md)。
 
@@ -108,7 +108,7 @@ cd ai-gitignore-audit
 
 | 面向 | 舊架構（`dev-ai-skills`） | 新架構（`ai-gitignore-audit`） |
 | :--- | :--- | :--- |
-| **Skill 結構** | 5 份工具專用變體（各 48–53 KB），須手動五版同構 | 單一工具無關標準包：`SKILL.md`（~8–10 KB）＋ `assets/` ＋ `references/` |
+| **Skill 結構** | 5 份工具專用變體（各 48–53 KB），須手動五版同構 | 單一工具無關標準包：`SKILL.md`（約 14 KB）＋ `assets/` ＋ `references/` |
 | **發佈相容性** | 僅靠自製 `install.sh` / `install.ps1` | 原生相容 `npx skills add` ＋ 保留精簡版安裝腳本 |
 | **驗證資料位置** | 置於 `skills/<name>/verification/` | 抽離至根目錄 `verification/`，確保發佈包 100% 純淨 |
 | **核心工具範圍** | 5 工具（含獨立 Gemini CLI 監控） | 聚焦 4 大工具（Antigravity / Claude Code / Codex / Copilot）＋ 通用原則 |
@@ -126,7 +126,7 @@ ai-gitignore-audit/
 ├── install.sh / install.ps1 / update-skills.bat
 ├── skills/
 │   └── ai-gitignore-audit/            # 純淨 Skill 發佈包（npx skills add 目標）
-│       ├── SKILL.md                   # 核心五階段審查流程（~8–10 KB）
+│       ├── SKILL.md                   # 核心五階段審查流程（約 14 KB）
 │       ├── assets/
 │       │   └── gitignore.template     # 唯一真相來源：標準化 .gitignore 範本
 │       └── references/

@@ -45,9 +45,16 @@ class OptInBoundaryTests(unittest.TestCase):
         )]
         self.check_cases(template, cases)
 
-    def test_opt_in_gemini_cli_settings_works_when_uncommented(self):
+    def test_manual_gemini_cli_settings_allowlist_works_after_config_rule(self):
+        # 獨立 Gemini CLI 已改以純文字註解說明（不再留 `# !.gemini/settings.json` opt-in 行）
         template = VERIFIER.load_template()
-        enabled = template.replace("# !.gemini/settings.json", "!.gemini/settings.json", 1)
+        self.assertIsNotNone(template)
+        self.assertNotIn("# !.gemini/settings.json", template)
+        enabled = template.replace(
+            "!.gemini/config.json\n",
+            "!.gemini/config.json\n!.gemini/settings.json\n",
+            1,
+        )
         self.assertNotEqual(enabled, template)
         self.check_cases(enabled, [
             (".gemini/settings.json", False),

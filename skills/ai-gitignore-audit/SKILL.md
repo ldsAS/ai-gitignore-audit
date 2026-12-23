@@ -83,6 +83,7 @@ description: 針對 AI 代理工具生態（Antigravity、Claude Code、Codex、
 
 - **AI 技能目錄（`.claude/skills/`、`.agents/skills/`、`.agent/skills/`、`.codex/skills/`）**：依下方「技能來源判準」先詢問來源，不可憑目錄名一刀切。
 - **預設註解（Opt-in）高風險白名單**：`.claude/launch.json`（確認為相對路徑且願公開啟動指令再啟用）、`.agents/agents/`（尚未確認實體檔內容與其他伴隨檔）、`.agents/hooks.json`（含可執行指令，依專案政策決定）。
+- **已移出核心維護範圍的工具（獨立 Gemini CLI、Cursor）**：套用本範本後，`.gemini/*` 會擋下 `.gemini/settings.json` 與 `.gemini/skills/`；若專案有使用獨立 Gemini CLI（或 Cursor），請與開發者確認後自行補上對應放行規則（如 `!.gemini/settings.json`、`.gemini/skills/` 或 `.cursor/*` ＋ `!.cursor/rules/`）。
 - **可再生設定檔、大型 PDF / 雲端文件靜態快照、用途不明檔案**：一律先讀內容再與開發者確認。
 
 #### 📦 技能庫 (Skills) 的三類來源判準
