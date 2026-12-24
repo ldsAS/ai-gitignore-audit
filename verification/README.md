@@ -68,7 +68,7 @@ python -X utf8 scripts/verify_gitignore_template.py
 # 執行全套監控與帳本回歸測試
 python -X utf8 -m unittest discover -s tests -p 'test_*.py'
 
-# 檢視帳本主張的自動監控涵蓋率與盲區（不連網）
+# 檢視帳本主張的自動監控涵蓋率（區分「可觸發告警／僅低訊號記錄／監控盲區」，不連網）
 python -X utf8 scripts/check_updates.py --coverage
 
 # 即時抓取 29 個來源但不寫回 baseline（隔離驗證）
