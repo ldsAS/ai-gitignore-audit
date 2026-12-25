@@ -94,7 +94,7 @@ cd ai-gitignore-audit
 本技能的每條路徑規則皆有對應依據，記錄於根目錄 [`verification/CLAIMS.md`](./verification/CLAIMS.md)（延續原 `C-XX` 編號體系）。
 
 - **範本邊界 CI**：[`verify-template.yml`](./.github/workflows/verify-template.yml) 於每次改動執行 `python scripts/verify_gitignore_template.py`，防止 `.gitignore` 行尾註解或目錄白名單靜默失效。
-- **每週上游監控雷達**：[`check-updates.yml`](./.github/workflows/check-updates.yml) 每週一（UTC 01:15）檢查四大核心工具的 29 個官方文件來源與版本，採**分級降噪**策略：
+- **每週上游監控雷達**：[`check-updates.yml`](./.github/workflows/check-updates.yml) 每週六（UTC 05:00／台灣時間 13:00）檢查四大核心工具的 29 個官方文件來源與版本，採**分級降噪**策略：
   - **高訊號（開 Issue＋AI 摘要）**：專案層真正新增／消失路徑（`*/changelog` 不壓抑告警，範本註解式 opt-in 路徑免除跨頁降噪）、6 個安裝器關鍵家目錄精準異動、major 版號跨越或來源失效。
   - **低訊號（收折呈現、不開 Issue 與 AI 摘要）**：同工具現行文件跨頁搬移、一般家目錄快取／範例路徑異動（每週安靜同步回 baseline 防誤報），以及 patch／minor 版號更新。
 
@@ -112,7 +112,7 @@ cd ai-gitignore-audit
 | **發佈相容性** | 僅靠自製 `install.sh` / `install.ps1` | 原生相容 `npx skills add` ＋ 保留精簡版安裝腳本 |
 | **驗證資料位置** | 置於 `skills/<name>/verification/` | 抽離至根目錄 `verification/`，確保發佈包 100% 純淨 |
 | **核心工具範圍** | 5 工具（含獨立 Gemini CLI 監控） | 聚焦 4 大工具（Antigravity / Claude Code / Codex / Copilot）＋ 通用原則 |
-| **上游監控策略** | 每日排程、所有家目錄與跨頁搬移皆開 Issue | 每週一排程 ＋ 分級降噪（聚焦專案層與安裝器關鍵路徑） |
+| **上游監控策略** | 每日排程、所有家目錄與跨頁搬移皆開 Issue | 每週六排程 ＋ 分級降噪（聚焦專案層與安裝器關鍵路徑） |
 
 ---
 
