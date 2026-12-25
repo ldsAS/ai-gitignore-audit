@@ -47,9 +47,9 @@ def allows(step_name, values):
 class MonitorWorkflowTests(unittest.TestCase):
     WRITE_STEPS = ("Notify via GitHub Issues", "Close recovered failure Issues", "Commit baseline update")
 
-    def test_schedule_is_weekly_monday(self):
+    def test_schedule_is_weekly_saturday(self):
         crons = [item["cron"] for item in WORKFLOW["on"]["schedule"]]
-        self.assertEqual(["15 1 * * 1"], crons)
+        self.assertEqual(["0 5 * * 6"], crons)
 
     def test_verify_monitor_workflow_watches_gitignore_template_for_opt_ins(self):
         verify_wf = yaml.load(

@@ -573,7 +573,7 @@ class TieredSignalFilteringTests(MonitorRunMixin, unittest.TestCase):
         self.assertIn("[SIGNAL: BASELINE_CHANGED]", report)
         self.assertNotEqual(before, after)
         self.assertIn("**消失**：`.claude/settings.local.json`", report)
-        self.assertIn("現行文件頁已無此路徑，僅歷史 changelog 仍有紀錄", report)
+        self.assertIn("本輪成功檢查的現行文件頁已無此路徑，僅歷史 changelog 仍有紀錄", report)
         self.assertIn("`claude-code/changelog`", report)
         self.assertNotIn("它離開的是本頁，不是官方文件整體", report)
 

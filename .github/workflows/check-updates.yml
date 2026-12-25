@@ -2,9 +2,9 @@ name: Check AI Tools Updates
 
 on:
   schedule:
-    # 每週一 UTC 01:15（約台灣時間週一 09:15）
+    # 每週六 UTC 05:00（約台灣時間週六 13:00）
     # ⚠️ GitHub 的排程不保證準點，可能延後數十分鐘至數小時，屬預期行為。
-    - cron: '15 1 * * 1'
+    - cron: '0 5 * * 6'
   workflow_dispatch: # 允許在 Actions 頁面手動觸發，預設 dry-run 隔離
     inputs:
       dry_run:

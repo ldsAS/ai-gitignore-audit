@@ -1104,7 +1104,7 @@ def main():
                                      "它離開的是本頁，不是官方文件整體 —— "
                                      "原依據未必失效，請先比對該來源（C-101）")
                     else:
-                        lines.append(f"  > ⚠️ **現行文件頁已無此路徑，僅歷史 changelog 仍有紀錄**（{_srcs(elsewhere)}）："
+                        lines.append(f"  > ⚠️ **本輪成功檢查的現行文件頁已無此路徑，僅歷史 changelog 仍有紀錄**（{_srcs(elsewhere)}）："
                                      "請確認原依據是否仍有效（C-101）")
                 if is_single_segment(token):
                     lines.append(segment_note)

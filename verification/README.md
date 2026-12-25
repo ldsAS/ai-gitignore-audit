@@ -32,7 +32,7 @@
    - **patch / minor 版本跳動**。
    - **基準線寫回策略**：低訊號**路徑異動**會輸出 `[SIGNAL: BASELINE_CHANGED]`（不輸出 `[SIGNAL: UPDATE_DETECTED]`），於每週排程安靜同步回 `scripts/last_checked.json`，避免後續週次重複顯示或在他頁暫時失敗時誤報「消失」；純 patch / minor 版本變動則不單獨寫回基準線。
 
-> 📌 排程頻率為**每週一 UTC 01:15（台灣時間 09:15）**；手動透過 `workflow_dispatch` 觸發時預設 `dry_run: true`（不開 Issue、不寫回 baseline）。
+> 📌 排程頻率為**每週六 UTC 05:00（台灣時間 13:00）**；手動透過 `workflow_dispatch` 觸發時預設 `dry_run: true`（不開 Issue、不寫回 baseline）。
 
 ---
 
