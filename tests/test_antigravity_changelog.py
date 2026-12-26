@@ -29,9 +29,9 @@ REDIRECT = (ROOT / "tests/fixtures/antigravity-changelog-redirect.html").read_te
 HEADER = "## Antigravity 2.0\n\n"
 
 
-def record(version="2.18.1", released_on="September 28, 2026", *, latest=False):
+def record(version="2.18.1", released_on="September 28, 2026", *, latest=False, tab="hub"):
     label = "Latest\n\n" if latest else ""
-    return (f'### [v{version}](/releases?tab=hub&version={version} "View release {version}")\n\n'
+    return (f'### [v{version}](/releases?tab={tab}&version={version} "View release {version}")\n\n'
             f"{label}{released_on}\n\n")
 
 
@@ -55,6 +55,34 @@ class ChangelogParserTests(unittest.TestCase):
         self.assertEqual(14, parsed.line)
         # IDE 區段的 v2.6.0 是真實的他面版本，不能被誤選。
         self.assertNotEqual("2.6.0", parsed.version)
+
+    def test_current_app_tab_parameter_is_accepted(self):
+        # 2026-12-25 起官方把 Antigravity App 區段所有發行連結由 tab=hub 改為 tab=app；
+        # 舊 tab=hub 快照仍須相容，但 CLI／IDE／未知 tab 仍必須被拒絕。
+        body = (
+            "# Changelog\n\n"
+            "## Antigravity App\n\n"
+            + record("2.43.1", "December 24, 2026", latest=True, tab="app")
+            + record("2.43.0", "December 22, 2026", tab="app")
+            + "## Antigravity CLI\n\n"
+            + record("9.99.0", "December 25, 2026", tab="cli")
+            + "## Antigravity IDE\n\n"
+            + record("9.98.0", "December 25, 2026", tab="ide")
+        )
+        parsed = M.parse_antigravity_changelog(body)
+        self.assertEqual("2.43.1", parsed.version)
+        self.assertEqual("Antigravity App", parsed.section)
+        self.assertEqual("December 24, 2026", parsed.released_on)
+        self.assertEqual(5, parsed.line)
+
+    def test_app_link_on_other_surface_cannot_override_product(self):
+        body = (
+            "## Antigravity CLI\n\n"
+            + record("9.99.0", "December 25, 2026", tab="app")
+            + "## Antigravity App\n\n"
+            + record("2.43.1", "December 24, 2026", tab="app")
+        )
+        self.assertEqual("2.43.1", M.parse_antigravity_changelog(body).version)
 
     def test_product_section_name_case_is_not_a_rename(self):
         for heading in ("## Antigravity app\n\n", "## antigravity APP\n\n", "## Antigravity  App\n\n"):
@@ -114,10 +142,17 @@ class ChangelogParserTests(unittest.TestCase):
 
     def test_link_validation_and_malformed_url_retain_header_location(self):
         links = [
-            "/releases?tab=ide&version=2.19.0", "/releases?tab=hub&version=2.18.1",
+            "/releases?tab=ide&version=2.19.0",
+            "/releases?tab=cli&version=2.19.0",
+            "/releases?tab=unknown&version=2.19.0",
+            "/releases?tab=APP&version=2.19.0",
+            "/releases?tab=hub&version=2.18.1",
+            "/releases?tab=app&version=2.18.1",
             "/releases?tab=hub&tab=hub&version=2.19.0",
+            "/releases?tab=app&tab=app&version=2.19.0",
+            "/releases?tab=app&tab=hub&version=2.19.0",
             "/releases?tab=hub&version=2.19.0&version=2.19.0",
-            "/releases?tab=&version=2.19.0", "/releases?tab=hub", "/download",
+            "/releases?tab=&version=2.19.0", "/releases?tab=hub", "/releases?tab=app", "/download",
             "https://example.invalid/releases?tab=hub&version=2.19.0",
             "//[bad/releases?tab=hub&version=2.19.0",
         ]
@@ -130,8 +165,10 @@ class ChangelogParserTests(unittest.TestCase):
                 self.assertIn(M.report_text(bad), str(raised.exception))
 
     def test_query_order_and_optional_link_title(self):
-        body = HEADER + '### [v2.18.1](/releases?version=2.18.1&tab=hub)\n\nSeptember 28, 2026\n'
-        self.assertEqual("2.18.1", M.parse_antigravity_changelog(body).version)
+        for tab in ("hub", "app"):
+            with self.subTest(tab=tab):
+                body = HEADER + f'### [v2.18.1](/releases?version=2.18.1&tab={tab})\n\nSeptember 28, 2026\n'
+                self.assertEqual("2.18.1", M.parse_antigravity_changelog(body).version)
 
     def test_invalid_dates_fail_without_borrowing_later_date(self):
         for bad_date in ("", "February 30, 2026", "September 31, 2026", "September 28, 0000",
