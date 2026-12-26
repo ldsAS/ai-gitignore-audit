@@ -60,12 +60,16 @@ RETRIES = 3
 
 # 路徑監控與產品版本共用當輪此 URL 的原文／失敗結果。
 ANTIGRAVITY_CHANGELOG = "https://antigravity.google/docs/changelog.md"
-# 產品（hub）發行記錄所在的 H2 區段名稱，現行名稱排第一。
+# 產品發行記錄所在的 H2 區段名稱與對應 release link 的 tab= 值，現行名稱排第一。
 # 2026-10-14 官方把「Antigravity 2.0」改名為「Antigravity App」（當天為小寫 app，
-# 其後改為 App）；版本號由 2.22.0 接續到 2.29.x、release link 仍是 tab=hub，
-# 證明是同一條產品線改名，不是主版本更替。舊名保留，讓歷史快照仍可解析。
-# 只列已取證的名稱：出現清單外的名稱（例如 Antigravity 3.0）仍必須可見失敗。
+# 其後改為 App）；版本號由 2.22.0 接續到 2.29.x、當時 release link 仍是 tab=hub，
+# 證明是同一條產品線改名，不是主版本更替。
+# 2026-12-25 起官方把「Antigravity App」區段內全部發行連結由 tab=hub 統一改為 tab=app
+# （v2.0.1～v2.43.1；CLI 仍為 tab=cli、IDE 仍為 tab=ide）。
+# 兩者皆保留舊名以相容歷史快照；只列已取證名稱，出現清單外的值（例如 Antigravity 3.0
+# 或未知 tab）仍必須可見失敗。
 ANTIGRAVITY_PRODUCT_SECTIONS = ("Antigravity App", "Antigravity 2.0")
+ANTIGRAVITY_PRODUCT_TABS = ("app", "hub")
 
 # --------------------------------------------------------------------------
 # 監控來源：每一筆都是「技能引用過的路徑事實」的權威出處
@@ -811,8 +815,11 @@ def parse_antigravity_changelog(body):
         except ValueError:
             raise _changelog_error("release link 無法解析", number, raw) from None
         query = parse_qs(url.query, keep_blank_values=True)
+        tab_values = query.get("tab")
         if (url.scheme or url.netloc or url.fragment or url.path != "/releases" or
-                query.get("tab") != ["hub"] or query.get("version") != [version]):
+                not tab_values or len(tab_values) != 1 or
+                tab_values[0] not in ANTIGRAVITY_PRODUCT_TABS or
+                query.get("version") != [version]):
             raise _changelog_error("release link 的路徑／tab／version 不符或重複", number, raw)
         # number 是一基 heading 行號，恰好是下一行的零基 index。
         index = number
