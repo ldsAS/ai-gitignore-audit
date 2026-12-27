@@ -479,6 +479,14 @@ class HomePrefixSegmentTests(unittest.TestCase):
         self.assertNotIn("C-901", self._ids("~/.gemini/tmp"))
         self.assertNotIn("C-901", self._ids("~/.gemini/config/skills/"))
 
+    def test_dollar_home_is_stored_and_matched_as_tilde(self):
+        self.assertEqual({"~/.gemini/config/skills/", "~/.gemini"}, MONITOR.extract_tokens(
+            "`$HOME/.gemini/config/skills/` ~/.gemini/config/skills/ `$HOME/.gemini`"))
+        # 只認開頭完整的 $HOME/；其他變數與相似名稱不可被改寫。
+        for token in ("$HOMEDIR/.claude/x", "$CODEX_HOME/skills", "docs/$HOME/.claude"):
+            with self.subTest(token=token):
+                self.assertEqual(token, MONITOR.canonical_token(token))
+
     def test_windows_home_paths_follow_the_same_rule(self):
         (token,) = MONITOR.extract_tokens(r"`%USERPROFILE%\.gemini`")
         self.assertEqual("~/.gemini", token)
@@ -1064,6 +1072,69 @@ class CoverageConsistencyTests(unittest.TestCase):
         for alert_id in ("C-06", "C-76", "C-110"):
             with self.subTest(alert_id=alert_id):
                 self.assertIn(f"**{alert_id}**", alert_part)
+
+
+class BaselineIntegrityTests(MonitorRunMixin, unittest.TestCase):
+    """損壞的基準線必須回報失敗並保留原檔，不可靜默重建（會吞掉當期真正的異動）。"""
+
+    BROKEN = {
+        "conflict markers": '<<<<<<< HEAD\n{"schema": 2}\n=======\n{"schema": 2}\n>>>>>>> other\n',
+        "truncated": '{"schema": 2, "versions": {}, "sources": {',
+        "empty file": "",
+        "not an object": "[]",
+        "empty object": "{}",
+        "future schema": '{"schema": 3, "versions": {}, "sources": {}}',
+        "schema 1 without its version field": '{"schema": 1}',
+        "current schema with leftover v1 field": '{"schema": 2, "claude_code": "2.1.0"}',
+        "missing sources": '{"schema": 2, "versions": {}}',
+        "missing versions": '{"schema": 2, "sources": {}}',
+        "tokens not a list": '{"schema": 2, "versions": {}, "sources": {"a/b": {"tokens": ".claude/"}}}',
+        "token not a string": '{"schema": 2, "versions": {}, "sources": {"a/b": {"tokens": [1]}}}',
+        "invalid utf-8": b"\xff\xfe{}",
+    }
+
+    def run_with(self, content, *argv):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "last_checked.json"
+            if content is not None:
+                path.write_bytes(content if isinstance(content, bytes) else content.encode("utf-8"))
+            output = StringIO()
+            with (
+                mock.patch.object(MONITOR, "BASELINE_PATH", str(path)),
+                mock.patch.object(MONITOR, "SOURCES", [("claude-code", "settings", "https://example.invalid/s")]),
+                mock.patch.object(MONITOR, "NPM_PACKAGES", {}),
+                mock.patch.object(MONITOR, "fetch", return_value=".claude/settings.json") as fetch,
+                mock.patch.object(MONITOR, "fetch_antigravity_version", return_value=None),
+                mock.patch.object(sys, "argv", ["check_updates.py", *argv]),
+                redirect_stdout(output),
+            ):
+                MONITOR.main()
+            return output.getvalue(), path.read_bytes() if path.exists() else None, fetch.called
+
+    def test_unusable_baseline_fails_loudly_and_is_left_untouched(self):
+        for label, content in self.BROKEN.items():
+            for argv in ((), ("--dry-run",), ("--coverage",)):
+                with self.subTest(baseline=label, argv=argv):
+                    report, after, fetched = self.run_with(content, *argv)
+                    self.assertIn("[SIGNAL: CHECK_FAILED]", report.splitlines())
+                    self.assertIn("基準線檔案無法使用", report)
+                    self.assertNoUpdateSignals(report)
+                    self.assertEqual(content if isinstance(content, bytes) else content.encode("utf-8"), after)
+                    self.assertFalse(fetched)
+
+    def test_missing_or_schema_1_baseline_is_still_rebuilt(self):
+        for label, content in (("missing", None), ("v1", '{"claude_code": "2.1.0", "antigravity": "2.0"}'),
+                               ("v1 numbered", '{"schema": 1, "claude_code": "2.1.0"}')):
+            with self.subTest(baseline=label):
+                report, after, _ = self.run_with(content)
+                self.assertNotIn("[SIGNAL: CHECK_FAILED]", report)
+                self.assertIn("[SIGNAL: BASELINE_CHANGED]", report)
+                rebuilt = json.loads(after)
+                self.assertEqual(MONITOR.SCHEMA_VERSION, rebuilt["schema"])
+                self.assertEqual([".claude/settings.json"], rebuilt["sources"]["claude-code/settings"]["tokens"])
+
+    def test_committed_baseline_is_valid(self):
+        self.assertEqual(MONITOR.SCHEMA_VERSION, MONITOR.load_baseline()["schema"])
 
 
 if __name__ == "__main__":

@@ -119,7 +119,9 @@ class MigratedSourceTests(unittest.TestCase):
         for name, data in baselines:
             for key, entry in data["sources"].items():
                 with self.subTest(baseline=name, source=key):
-                    self.assertEqual([], [t for t in entry["tokens"] if "\\" in t])
+                    # canonical_token() 的規則一變，既有 token 就要一起換寫，否則下次排程會誤報。
+                    self.assertEqual(sorted({MONITOR.canonical_token(t) for t in entry["tokens"]}),
+                                     entry["tokens"])
 
     def test_all_sources_success_clears_failure_signal(self):
         self.assertNotIn("[SIGNAL: CHECK_FAILED]", self._replay()[0])
