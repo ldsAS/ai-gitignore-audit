@@ -203,7 +203,8 @@ class PowerShellInstallerTests(InstallerCase):
         with (self.installed / "SKILL.md").open("rb"):
             result = self.run_installer("claude")
         self.assertEqual(1, result.returncode, result.stdout + result.stderr)
-        self.assertIn(str(self.installed), result.stdout.splitlines()[-1])
+        # 只比對尾段：暫存目錄可能以 8.3 短檔名表示，與訊息中的完整路徑不同。
+        self.assertIn(str(self.installed.relative_to(self.home)), result.stdout.splitlines()[-1])
         self.assertEqual(before, snapshot(self.installed))
         self.assertNoLeftovers()
 
