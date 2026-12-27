@@ -122,6 +122,7 @@ cd ai-gitignore-audit
 
 ```text
 ai-gitignore-audit/
+├── AGENTS.md                          # 跨 AI 工具共用開發規則與硬不變式
 ├── README.md
 ├── CONTRIBUTING.md
 ├── LICENSE
