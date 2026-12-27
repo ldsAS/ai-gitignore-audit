@@ -27,7 +27,7 @@
 ### 3.1 發佈包純淨與工具無關
 - `skills/ai-gitignore-audit/` 是 `npx skills add` 與安裝腳本的純淨發佈包，**只放** `SKILL.md`、`assets/`、`references/`；驗證帳本、監控腳本與測試一律留在 repo 根目錄（`verification/`、`scripts/`、`tests/`）。
 - `skills/ai-gitignore-audit/SKILL.md` 維持工具無關敘述，**不可**硬編碼單一 AI 工具的內部函式名（如 `Read`、`view_file`、`exec_command`）。
-- 本倉庫為 **Public 公開專案**：所有追蹤檔嚴禁出現真實帳號、本機個人路徑、私人 IP／hostname、憑證、Cookies 或本機 AI session ID。
+- 本倉庫為 **Public 公開專案**：所有追蹤檔嚴禁出現個人帳號（公開倉庫擁有者名稱 `ldsAS` 除外）、本機個人路徑、私人 IP／hostname、憑證、Cookies 或本機 AI session ID。
 
 ### 3.2 `.gitignore` 範本與帳本同步
 修改 [`skills/ai-gitignore-audit/assets/gitignore.template`](./skills/ai-gitignore-audit/assets/gitignore.template) 時，必須同步完成以下四項：
@@ -57,6 +57,9 @@
 ## 4. 提交前必跑驗證
 
 ```bash
+# 0. 全新 Python 環境需先安裝離線測試依賴（PyYAML）
+python -m pip install -r tests/requirements.txt
+
 # 1. 範本與根目錄 .gitignore 邊界驗證
 python -X utf8 scripts/verify_gitignore_template.py
 
@@ -75,5 +78,5 @@ python -X utf8 scripts/check_updates.py --coverage
 ## 5. 協作與 Git 紀律
 
 - **單寫入原則**：同一工作目錄同一時間只由一位開發者／AI 寫入，其餘以唯讀審查或獨立 Git worktree 協作。
-- **走分支與 PR**：不直接推送 `main`，改動一律開分支送 PR，待 `Verify gitignore Template` 與 `Verify Update Monitor`（含 Ubuntu 與 Windows 測試）全綠後再合併。
+- **走分支與 PR**：不直接推送 `main`，改動一律開分支送 PR，待該 PR **有觸發的** CI 檢查（`Verify gitignore Template`、`Verify Update Monitor` 含 Ubuntu 與 Windows 測試）全綠後再合併；因路徑過濾未觸發者，以第 4 節的本機驗證結果為準。
 - **精準暫存與明確授權**：使用 `git add <specific-files>`（不使用無差別 `git add .`），未經維護者明確同意不執行 `git push` 或合併 PR。
