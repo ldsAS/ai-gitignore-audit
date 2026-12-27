@@ -68,5 +68,7 @@ jobs:
         with:
           python-version: '3.11'
 
+      # 刻意由 PowerShell 7 啟動：間接呼叫 5.1 時會沿用 7 的模組路徑，內建指令可能消失。
       - name: Run installer tests
+        shell: pwsh
         run: python -X utf8 -m unittest discover -s tests -p 'test_installers.py' -v

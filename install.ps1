@@ -119,6 +119,21 @@ if ($Mode -ne 'project') {
 }
 
 # ---- install one skill package to one target ------------------------
+# 不用 Get-FileHash：從 PowerShell 7 的終端機間接啟動 5.1（例如執行 update-skills.bat）時，
+# 5.1 會沿用 7 的 PSModulePath 而載入不相容的模組，該指令因此不存在。
+function Get-Sha256 {
+    param([string]$Path)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $stream = $null
+    try {
+        $stream = [System.IO.File]::OpenRead($Path)
+        return [System.BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
+    } finally {
+        if ($stream) { $stream.Dispose() }
+        $sha.Dispose()
+    }
+}
+
 # 技能目錄本身可能是 junction／symlink；改名不能跨磁碟，要以實際位置決定暫存目錄。
 function Resolve-TargetDirectory {
     param([string]$Path)
@@ -168,8 +183,8 @@ function Install-SkillPackage {
             if (-not (Test-Path -LiteralPath $stagedFile)) {
                 throw "安裝驗證失敗：暫存複本缺少 $rel；未更動 $dst"
             }
-            $srcHash = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash
-            $stagedHash = (Get-FileHash -LiteralPath $stagedFile -Algorithm SHA256).Hash
+            $srcHash = Get-Sha256 -Path $f.FullName
+            $stagedHash = Get-Sha256 -Path $stagedFile
             if ($srcHash -ne $stagedHash) {
                 throw "安裝驗證失敗：$rel 的 SHA256 與來源不一致；未更動 $dst"
             }
@@ -198,7 +213,7 @@ function Install-SkillPackage {
         }
     }
 
-    $mainHash = (Get-FileHash -LiteralPath $srcSkill -Algorithm SHA256).Hash
+    $mainHash = Get-Sha256 -Path $srcSkill
     Write-Ok "  └ $skillName → $dst [SKILL.md SHA256 $($mainHash.Substring(0, 12))，共 $($srcFiles.Count) 檔]"
     Warn-IfLegacyExists -Target $Target
     return $true

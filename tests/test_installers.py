@@ -67,20 +67,23 @@ class BashInstallerTests(InstallerCase):
 
     def test_any_failure_keeps_the_old_version_and_exits_non_zero(self):
         failures = {
-            "copy command fails": "cp() { return 1; }",
-            "copy is silently truncated": 'cp() { command cp "$@"; : > "${@: -1}/assets/gitignore.template"; }',
-            "copy misses a file": 'cp() { command cp "$@"; rm "${@: -1}/SKILL.md"; }',
-            "old version cannot be moved": 'mv() { return 1; }',
-            "swap fails after old version moved": 'mv() { [[ "$1" == */new ]] && return 1; command mv "$@"; }',
-            "staging directory cannot be created": "mktemp() { return 1; }",
+            "copy command fails": ("cp() { return 1; }", "複製失敗"),
+            "copy is silently truncated": (
+                'cp() { command cp "$@"; : > "${@: -1}/assets/gitignore.template"; }', "安裝驗證失敗"),
+            "copy misses a file": ('cp() { command cp "$@"; rm "${@: -1}/SKILL.md"; }', "安裝驗證失敗"),
+            "old version cannot be moved": ("mv() { return 1; }", "無法移開舊版"),
+            "swap fails after old version moved": (
+                'mv() { [[ "$1" == */new ]] && return 1; command mv "$@"; }', "無法替換"),
+            "staging directory cannot be created": ("mktemp() { return 1; }", "建立暫存目錄"),
         }
-        for label, prelude in failures.items():
+        for label, (prelude, reason) in failures.items():
             with self.subTest(failure=label):
                 if self.installed.exists():
                     shutil.rmtree(self.installed)
                 before = self.install_old_version()
                 result = self.run_installer("claude", prelude=prelude)
                 self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+                self.assertIn(reason, result.stderr)
                 self.assertEqual(before, snapshot(self.installed))
                 self.assertNoLeftovers()
                 self.assertNotIn("全部完成", result.stdout)
@@ -166,29 +169,31 @@ class PowerShellInstallerTests(InstallerCase):
                 self.assertNoLeftovers()
 
     def test_any_failure_keeps_the_old_version_and_exits_non_zero(self):
-        real_copy = ("Microsoft.PowerShell.Management\\Copy-Item -Path $Path -Destination $Destination "
-                     "-Recurse:$Recurse -Force:$Force")
-        copy = "function Copy-Item { param($Path, $Destination, [switch]$Recurse, [switch]$Force) %s }"
-        # 驗證後仍握著新版檔案的 handle：舊版已移開，但新版無法改名就位。
-        # 先載入模組，否則第一次呼叫時的自動載入會蓋掉這個同名函式。
-        hold = ("Import-Module Microsoft.PowerShell.Utility; function Get-FileHash { param($LiteralPath, $Algorithm) "
-                "if ($LiteralPath -like '*\\new\\*') { $global:held += ,[IO.File]::Open("
-                "$LiteralPath, 'Open', 'Read', 'ReadWrite, Delete') }; "
-                "Microsoft.PowerShell.Utility\\Get-FileHash -LiteralPath $LiteralPath -Algorithm $Algorithm }")
+        def copy(before="", after=""):
+            return ("function Copy-Item { param($Path, $Destination, [switch]$Recurse, [switch]$Force) "
+                    + before + "Microsoft.PowerShell.Management\\Copy-Item -Path $Path -Destination $Destination "
+                    "-Recurse:$Recurse -Force:$Force; " + after + " }")
+
         failures = {
-            "copy command fails": copy % "throw 'copy failed'",
-            "copy is silently truncated": copy % (
-                real_copy + "; Set-Content -LiteralPath (Join-Path $Destination 'assets\\gitignore.template') -Value ''"),
-            "copy misses a file": copy % (real_copy + "; Remove-Item -LiteralPath (Join-Path $Destination 'SKILL.md')"),
-            "swap fails after old version moved": hold,
+            "copy command fails": (copy(before="throw 'copy failed'; "), "copy failed"),
+            "copy is silently truncated": (copy(
+                after="[IO.File]::WriteAllText((Join-Path $Destination 'assets\\gitignore.template'), '')"),
+                "SHA256 與來源不一致"),
+            "copy misses a file": (copy(
+                after="Remove-Item -LiteralPath (Join-Path $Destination 'SKILL.md')"), "暫存複本缺少 SKILL.md"),
+            # 握著新版檔案的 handle（仍可讀、可刪）：舊版已移開，但新版無法改名就位。
+            "swap fails after old version moved": (copy(
+                after="$global:held = [IO.File]::Open((Join-Path $Destination 'SKILL.md'), "
+                      "'Open', 'Read', 'ReadWrite, Delete')"), "\\new"),
         }
-        for label, prelude in failures.items():
+        for label, (prelude, reason) in failures.items():
             with self.subTest(failure=label):
                 if self.installed.exists():
                     shutil.rmtree(self.installed)
                 before = self.install_old_version()
                 result = self.run_installer("claude", prelude=prelude)
                 self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+                self.assertIn(reason, result.stdout)
                 self.assertEqual(before, snapshot(self.installed))
                 self.assertNoLeftovers()
                 self.assertNotIn("全部完成", result.stdout)
@@ -198,6 +203,7 @@ class PowerShellInstallerTests(InstallerCase):
         with (self.installed / "SKILL.md").open("rb"):
             result = self.run_installer("claude")
         self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertIn(str(self.installed), result.stdout.splitlines()[-1])
         self.assertEqual(before, snapshot(self.installed))
         self.assertNoLeftovers()
 
