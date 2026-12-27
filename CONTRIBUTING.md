@@ -38,7 +38,8 @@ skills/ai-gitignore-audit/
   python -X utf8 scripts/verify_gitignore_template.py
   python -X utf8 -m unittest discover -s tests -p 'test_*.py'
   ```
-- [ ] 若修改過安裝腳本，以暫存目錄驗證 `--project` / `project` 模式並確認複製檔案 SHA-256 一致
+- [ ] 若修改過安裝腳本，以暫存目錄驗證 `--project` / `project` 模式並確認複製檔案 SHA-256 一致；失敗與還原情境由 `tests/test_installers.py` 覆蓋（`install.ps1` 的部分只在 Windows 執行）
+- [ ] 若修改過 `check_updates.py` 的 `canonical_token()`，同步換寫 `scripts/last_checked.json` 與 `tests/fixtures/monitor-baseline.json` 的既有 token，否則下次排程會誤報異動
 
 ---
 
