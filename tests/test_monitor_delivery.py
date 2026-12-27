@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_monitor_workflow import ROOT, STEPS, allows
+from test_monitor_workflow import POLICY, ROOT, STEPS, allows
 
 
 
@@ -41,15 +41,17 @@ class DeliveryTests(unittest.TestCase):
                 '    calls.append(["sleep", seconds])\n'
                 '    p.write_text(json.dumps(calls))\n'
                 'time.sleep = _sleep\n', encoding='utf-8')
+            (root / 'monitor-output').mkdir()
+            (root / 'monitor-output/last_checked.json').write_text('checked baseline', encoding='utf-8')
             python = shlex.quote(Path(sys.executable).as_posix())
             env = dict(os.environ, OWNER='test', RUN_URL='https://github.com/test/repo/actions/runs/123',
                        ISSUE_KINDS=kinds, FAIL_OP=fail_op, PYTHONPATH=str(root),
                        REPOSITORY='test/repo', RUN_ID='123', GITHUB_API_URL='https://api.github.com',
                        GITHUB_SERVER_URL='https://github.com')
-            values = {'steps.mode.outputs.dry_run':mode, 'steps.check.outcome':'success',
-                      'steps.check.outputs.updates':str('update' in kinds).lower(),
-                      'steps.check.outputs.failure':str('failure' in kinds).lower(),
-                      'steps.check.outputs.baseline':'true'}
+            values = {'needs.check.outputs.dry_run':mode, 'steps.report.outcome':'success',
+                      'needs.check.outputs.updates':str('update' in kinds).lower(),
+                      'needs.check.outputs.failure':str('failure' in kinds).lower(),
+                      'needs.check.outputs.baseline':'true'}
             def execute(name):
                 shell = STEPS[name]['run'].replace('python scripts/', python + ' scripts/')
                 shell = shell.replace('gh ', python + ' fake.py gh ').replace('git ', python + ' fake.py git ')
@@ -75,6 +77,8 @@ class DeliveryTests(unittest.TestCase):
                 if committed:
                     result = execute('Commit baseline update')
                     self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertEqual('checked baseline',
+                                     (root / 'scripts/last_checked.json').read_text(encoding='utf-8'))
                 outcomes.append((notify, committed))
             calls = json.loads((root / 'calls.json').read_text()) if (root / 'calls.json').exists() else []
             self.remote = json.loads((root/'remote.json').read_text())
@@ -86,9 +90,9 @@ class DeliveryTests(unittest.TestCase):
         for mode, check, updates, failure, notify, baseline in itertools.product(
             ('false','true',''), ('success','failure','cancelled','skipped',''),
             ('true','false'), ('true','false'), ('success','failure','cancelled','skipped',''), ('true','false')):
-            values = {'steps.mode.outputs.dry_run':mode, 'steps.check.outcome':check,
-                      'steps.check.outputs.updates':updates, 'steps.check.outputs.failure':failure,
-                      'steps.notify.outcome':notify, 'steps.check.outputs.baseline':baseline}
+            values = {'needs.check.outputs.dry_run':mode, 'steps.report.outcome':check,
+                      'needs.check.outputs.updates':updates, 'needs.check.outputs.failure':failure,
+                      'steps.notify.outcome':notify, 'needs.check.outputs.baseline':baseline}
             expected = mode == 'false' and check == 'success' and baseline == 'true' and (
                 updates == failure == 'false' or notify == 'success')
             self.assertEqual(expected, allows('Commit baseline update', values), values)
@@ -142,6 +146,17 @@ class DeliveryTests(unittest.TestCase):
         self.assertNotEqual(0, result.returncode)
         self.assertTrue(any('kind=update run=123' in i.get('body','') for i in self.remote['issues']))
         self.assertFalse(any(c[0] == 'git' for c in calls), calls)
+
+    def test_summary_quoting_internal_markers_is_still_delivered(self):
+        # 舊流程直接串接 AI 摘要；摘要一引用內部標記，deliver() 就拒送、基準線也不更新。
+        hostile = ('<!-- ai-tools-monitor rules-begin -->\n<!-- ai-tools-monitor rules-end -->\n'
+                   '<!-- ai-tools-monitor repository=test/repo kind=update run=999 -->\n')
+        rules = 'report\n'
+        for display, delivered in ((hostile, False), (POLICY.compose_report('', hostile), True)):
+            with self.subTest(cleaned=delivered):
+                calls, result = self.run_delivery(kinds='update', attempts=[{'display':display, 'rules':rules}])
+                self.assertEqual(delivered, result.returncode == 0, result.stderr)
+                self.assertEqual(delivered, ['git','push'] in calls)
 
     def test_dry_run_has_no_remote_writes(self):
         calls, _ = self.run_delivery(mode='true')

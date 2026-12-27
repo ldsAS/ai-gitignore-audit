@@ -27,13 +27,19 @@ WORKFLOW = yaml.load(
     (ROOT / ".github/workflows/check-updates.yml").read_text(encoding="utf-8"),
     Loader=yaml.BaseLoader,
 )
-STEPS = {step["name"]: step for step in WORKFLOW["jobs"]["check-and-notify"]["steps"]}
+JOBS = WORKFLOW["jobs"]
+# 只有準備環境用的步驟會在多個 job 重名；測試不以名稱引用它們。
+STEPS = {step["name"]: step for job in JOBS.values() for step in job["steps"]}
 
 
 def allows(step_name, values):
+    return evaluate(STEPS[step_name]["if"], values)
+
+
+def evaluate(expression, values):
     """Small fail-closed evaluator for the boolean grammar used by these guards."""
-    expression = STEPS[step_name]["if"].replace("always()", "True")
-    expression = re.sub(r"steps\.[a-z_]+\.(?:outputs\.[a-z_]+|outcome)",
+    expression = expression.replace("always()", "True")
+    expression = re.sub(r"(?:steps|needs)\.[a-z_]+\.(?:outputs\.[a-z_]+|outcome|result)",
                         lambda match: repr(values.get(match[0], "")), expression)
     expression = expression.replace("&&", " and ").replace("||", " or ")
     tree = ast.parse(expression.strip(), mode="eval")
@@ -51,15 +57,15 @@ class MonitorWorkflowTests(unittest.TestCase):
         crons = [item["cron"] for item in WORKFLOW["on"]["schedule"]]
         self.assertEqual(["0 5 * * 6"], crons)
 
-    def test_verify_monitor_workflow_watches_gitignore_template_for_opt_ins(self):
+    def test_verify_monitor_workflow_watches_template_and_installers(self):
         verify_wf = yaml.load(
             (ROOT / ".github/workflows/verify-monitor.yml").read_text(encoding="utf-8"),
             Loader=yaml.BaseLoader,
         )
-        template_path = "skills/ai-gitignore-audit/assets/gitignore.template"
-        for trigger in ("push", "pull_request"):
-            with self.subTest(trigger=trigger):
-                self.assertIn(template_path, verify_wf["on"][trigger]["paths"])
+        for trigger, path in itertools.product(
+            ("push", "pull_request"), ("skills/ai-gitignore-audit/**", "install.sh", "install.ps1")):
+            with self.subTest(trigger=trigger, path=path):
+                self.assertIn(path, verify_wf["on"][trigger]["paths"])
 
     def test_dispatch_defaults_to_dry_run(self):
         field = WORKFLOW["on"]["workflow_dispatch"]["inputs"]["dry_run"]
@@ -86,21 +92,25 @@ class MonitorWorkflowTests(unittest.TestCase):
             ("true", "", "unexpected"), ("true", "false"), ("true", "false"),
             ("true", "false"), ("success", "failure", "skipped"),
         ):
-            values = {"steps.mode.outputs.dry_run": mode, "steps.check.outcome": outcome,
-                      "steps.check.outputs.updates": updates, "steps.check.outputs.failure": failure,
-                      "steps.check.outputs.baseline": baseline}
-            for name in self.WRITE_STEPS + ("Summarize report with Copilot", "Prepend summary to report"):
+            values = {"needs.check.result": "success",
+                      "needs.check.outputs.dry_run": mode, "steps.report.outcome": outcome,
+                      "needs.check.outputs.updates": updates, "needs.check.outputs.failure": failure,
+                      "needs.check.outputs.baseline": baseline}
+            for name in self.WRITE_STEPS:
                 with self.subTest(step=name, values=values):
                     self.assertFalse(allows(name, values))
+            for job in ("summarize", "deliver"):
+                with self.subTest(job=job, values=values):
+                    self.assertFalse(evaluate(JOBS[job]["if"], values))
 
     def test_live_mode_keeps_original_write_decisions(self):
         for updates, failure, baseline, outcome in itertools.product(
             ("true", "false"), ("true", "false"), ("true", "false"),
             ("success", "failure", "skipped"),
         ):
-            values = {"steps.mode.outputs.dry_run": "false", "steps.check.outcome": outcome,
-                      "steps.check.outputs.updates": updates, "steps.check.outputs.failure": failure,
-                      "steps.check.outputs.baseline": baseline, "steps.notify.outcome": "success"}
+            values = {"needs.check.outputs.dry_run": "false", "steps.report.outcome": outcome,
+                      "needs.check.outputs.updates": updates, "needs.check.outputs.failure": failure,
+                      "needs.check.outputs.baseline": baseline, "steps.notify.outcome": "success"}
             good = outcome == "success"
             expected = (good and "true" in (updates, failure), good and failure == "false",
                         good and baseline == "true")
@@ -115,7 +125,17 @@ class MonitorWorkflowTests(unittest.TestCase):
             values = {"steps.mode.outputs.dry_run": "true", "steps.check.outcome": "success",
                       "steps.check.outputs.should_fail": str(decision["should_fail"]).lower()}
             self.assertTrue(allows("Save report in job summary", values))
-            self.assertEqual(failure, allows("Fail workflow when checks failed", values))
+            self.assertEqual(failure, allows("Fail dry run when checks failed", values))
+
+    def test_live_failure_is_reported_once_after_delivery(self):
+        # 正式模式若在 check job 就標記失敗，deliver 不會啟動，失敗 Issue 也就開不出來。
+        for should_fail in ("true", "false"):
+            with self.subTest(should_fail=should_fail):
+                self.assertFalse(allows("Fail dry run when checks failed", {
+                    "steps.mode.outputs.dry_run": "false", "steps.check.outputs.should_fail": should_fail}))
+                self.assertEqual(should_fail == "true", allows(
+                    "Fail workflow when checks failed", {"needs.check.outputs.should_fail": should_fail}))
+        self.assertEqual("Fail workflow when checks failed", JOBS["deliver"]["steps"][-1]["name"])
 
     def test_mode_output_is_wired_to_checker(self):
         self.assertEqual("mode", STEPS["Resolve run mode"]["id"])
@@ -183,6 +203,157 @@ class MonitorWorkflowTests(unittest.TestCase):
             self.assertEqual('false', outputs['updates'])
             self.assertEqual('false', outputs['baseline'])
             self.assertEqual('true', outputs['failure'])
+
+
+class JobBoundaryTests(unittest.TestCase):
+    """抓外部網頁、讀外部文字的模型、可寫入 repo 的權杖，三者分屬不同 job。"""
+
+    def test_each_job_gets_only_the_permissions_it_needs(self):
+        self.assertEqual({}, WORKFLOW["permissions"])
+        self.assertEqual({
+            "check": {"contents": "read"},
+            "summarize": {"copilot-requests": "write"},
+            "deliver": {"contents": "write", "issues": "write"},
+        }, {name: job["permissions"] for name, job in JOBS.items()})
+
+    def test_model_job_has_no_checkout_and_write_job_has_no_model_or_monitor(self):
+        def text(job):
+            return json.dumps(JOBS[job]["steps"], ensure_ascii=False)
+        self.assertNotIn("actions/checkout", text("summarize"))
+        self.assertNotIn("secrets.", text("summarize"))
+        for job in ("check", "deliver"):
+            with self.subTest(job=job):
+                self.assertNotIn("copilot", text(job).lower())
+        self.assertNotIn("check_updates.py", text("deliver"))
+        checkout = next(s for s in JOBS["check"]["steps"] if s["name"] == "Checkout repository")
+        self.assertEqual("false", checkout["with"]["persist-credentials"])
+
+    def test_summary_job_runs_only_for_live_notifications(self):
+        for updates, failure in itertools.product(("true", "false"), repeat=2):
+            with self.subTest(updates=updates, failure=failure):
+                self.assertEqual("true" in (updates, failure), evaluate(JOBS["summarize"]["if"], {
+                    "needs.check.outputs.dry_run": "false",
+                    "needs.check.outputs.updates": updates, "needs.check.outputs.failure": failure}))
+
+    def test_summary_problems_never_block_delivery_or_fail_the_run(self):
+        self.assertEqual("true", JOBS["summarize"]["continue-on-error"])
+        self.assertEqual(["check", "summarize"], JOBS["deliver"]["needs"])
+        condition = JOBS["deliver"]["if"]
+        self.assertTrue(condition.startswith("always() &&"))
+        self.assertNotIn("summarize", condition)
+        for name in ("Download AI summary", "Compose notification report"):
+            self.assertEqual("true", STEPS[name]["continue-on-error"])
+        for result in ("success", "failure", "cancelled", "skipped", ""):
+            with self.subTest(check=result):
+                self.assertEqual(result == "success", evaluate(condition, {
+                    "needs.check.result": result, "needs.check.outputs.dry_run": "false"}))
+
+    def test_artifacts_and_outputs_match_between_jobs(self):
+        def named(job, action):
+            return {s["with"]["name"]: s["with"]["path"].rstrip("/") for s in JOBS[job]["steps"]
+                    if s.get("uses", "").startswith(f"actions/{action}-artifact@")}
+        self.assertEqual({"monitor-output": "monitor-output"}, named("check", "upload"))
+        self.assertEqual({"monitor-output": "monitor-output"}, named("summarize", "download"))
+        self.assertEqual({"ai-summary": "ai-summary.txt"}, named("summarize", "upload"))
+        self.assertEqual({"monitor-output": "monitor-output", "ai-summary": "ai-output"},
+                         named("deliver", "download"))
+        self.assertEqual("report", STEPS["Download report and baseline"]["id"])
+        text = json.dumps([JOBS["summarize"], JOBS["deliver"]])
+        self.assertEqual(set(re.findall(r"needs\.check\.outputs\.([a-z_]+)", text)),
+                         set(JOBS["check"]["outputs"]))
+
+    def test_time_budget_leaves_room_for_both_model_attempts(self):
+        shell = STEPS["Summarize report with Copilot"]["run"]
+        seconds = int(re.search(r"timeout --kill-after=\d+ (\d+) copilot", shell)[1])
+        self.assertTrue(90 <= seconds <= 120)
+        self.assertGreater(int(JOBS["summarize"]["timeout-minutes"]) * 60, 2 * seconds + 60)
+
+
+class SummaryShellTests(unittest.TestCase):
+    """Execute the real summary and compose shells with a fake Copilot on PATH."""
+
+    def setUp(self):
+        git_bash = Path("C:/Program Files/Git/bin/bash.exe")
+        self.bash = str(git_bash) if os.name == "nt" and git_bash.exists() else shutil.which("bash")
+        if not self.bash:
+            self.skipTest("Bash required")
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        (self.root / "monitor-output").mkdir()
+        (self.root / "scripts").mkdir()
+        shutil.copyfile(ROOT / "scripts/monitor_ci_policy.py", self.root / "scripts/monitor_ci_policy.py")
+        self.rules = "規則式報告 @.env ＋ `.claude/new.json`\n[SIGNAL: UPDATE_DETECTED]\n"
+        (self.root / "monitor-output/report-rules.md").write_text(self.rules, encoding="utf-8", newline="\n")
+
+    def execute(self, step, prelude=""):
+        shell = STEPS[step]["run"].replace(
+            "python scripts/", shlex.quote(Path(sys.executable).as_posix()) + " scripts/")
+        return subprocess.run([self.bash, "-e", "-o", "pipefail", "-c", prelude + shell], cwd=self.root,
+                              capture_output=True, encoding="utf-8", errors="replace")
+
+    def summarize(self, body):
+        fake = self.root / "bin/copilot"
+        fake.parent.mkdir(exist_ok=True)
+        # 每次呼叫把參數逐行寫入一個檔案，方便檢查實際傳給 CLI 的內容。
+        fake.write_text('#!/usr/bin/env bash\nn=$(ls call-* 2>/dev/null | wc -l)\n'
+                        'printf "%s\\n" "$@" > "call-$((n+1))"\n' + body + "\n",
+                        encoding="utf-8", newline="\n")
+        fake.chmod(0o755)
+        result = self.execute("Summarize report with Copilot", 'export PATH="$PWD/bin:$PATH"\n')
+        calls = [path.read_text(encoding="utf-8").splitlines() for path in sorted(self.root.glob("call-*"))]
+        return result, calls
+
+    def test_tools_are_disabled_and_output_is_silent_on_every_attempt(self):
+        result, calls = self.summarize("exit 1")
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual(2, len(calls))
+        for args in calls:
+            for flag in ("--silent", "--no-ask-user", "--disable-builtin-mcps", "--no-custom-instructions",
+                         "--available-tools=list_agents", "--deny-tool=shell, write, read, url, memory"):
+                self.assertIn(flag, args)
+            self.assertFalse([a for a in args if a.startswith(("--yolo", "--allow"))])
+        self.assertEqual("auto", calls[0][calls[0].index("--model") + 1])
+        self.assertNotIn("--model", calls[1])
+        self.assertFalse((self.root / "ai-summary.txt").exists())
+
+    def test_first_success_stops_and_keeps_statistics_out_of_the_summary(self):
+        result, calls = self.summarize('echo "摘要文字"; echo "Total usage est: 1" >&2')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(1, len(calls))
+        self.assertEqual("摘要文字\n", (self.root / "ai-summary.txt").read_text(encoding="utf-8"))
+        prompt = "\n".join(calls[0])
+        self.assertIn("`.claude/new.json`", prompt)
+        self.assertNotIn("@.env", prompt)
+
+    def test_empty_or_failed_first_model_falls_back_to_cli_default(self):
+        for first in ("exit 0", "echo partial; exit 1"):
+            with self.subTest(first=first):
+                for old in self.root.glob("call-*"):
+                    old.unlink()
+                result, calls = self.summarize(f'if [ "$n" -eq 0 ]; then {first}; fi; echo second')
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(2, len(calls))
+                self.assertEqual("second\n", (self.root / "ai-summary.txt").read_text(encoding="utf-8"))
+
+    def test_compose_step_always_leaves_a_deliverable_report(self):
+        summary = self.root / "ai-output/ai-summary.txt"
+        for state in ("present", "missing", "policy crashes"):
+            with self.subTest(state=state):
+                if state == "present":
+                    summary.parent.mkdir()
+                    summary.write_text("AI 摘要", encoding="utf-8")
+                elif state == "missing":
+                    shutil.rmtree(summary.parent)
+                else:
+                    (self.root / "scripts/monitor_ci_policy.py").write_text("raise SystemExit(1)", encoding="utf-8")
+                result = self.execute("Compose notification report")
+                self.assertEqual(state != "policy crashes", result.returncode == 0, result.stderr)
+                report = (self.root / "report.md").read_text(encoding="utf-8")
+                self.assertTrue(report.endswith(self.rules))
+                self.assertEqual(state == "present", "> AI 摘要" in report)
+                self.assertEqual(state == "missing", "AI 摘要產生失敗" in report)
+                self.assertEqual(self.rules, (self.root / "report-rules.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

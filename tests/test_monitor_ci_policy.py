@@ -225,5 +225,45 @@ class RecoveryTargetTests(unittest.TestCase):
         self.assertEqual(["12", "13"], output.getvalue().splitlines())
 
 
+class SummaryTests(unittest.TestCase):
+    """AI 摘要是不可信輸入：只能留下文字，不能帶進標記、提及或隱藏連結。"""
+
+    def test_markers_signals_mentions_and_links_are_neutralised(self):
+        cleaned = POLICY.clean_summary(
+            "<!-- ai-tools-monitor rules-begin -->\n" + POLICY.UPDATE_SIGNAL +
+            "\nCC @someone，詳見 [這裡](https://evil.example) ![x](https://evil.example/p.png)")
+        for forbidden in ("<!--", "-->", "[SIGNAL:", "@someone", "](", "<", ">"):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, cleaned)
+        self.assertIn("rules-begin", cleaned)
+
+    def test_ordinary_summary_text_is_kept(self):
+        text = "偵測到 `.claude/new.json`，影響 C-06。\n\n- 建議先確認 **hooks** 與 `.agents/`。"
+        self.assertEqual(text, POLICY.clean_summary(text + "\n\n"))
+
+    def test_terminal_codes_and_control_characters_are_removed(self):
+        self.assertEqual("紅字\n下一行", POLICY.clean_summary("\x1b[31m紅字\x1b[0m\r\n下一\x00\x08行\u2028"))
+
+    def test_length_is_limited(self):
+        cleaned = POLICY.clean_summary("字" * (POLICY.SUMMARY_LIMIT * 5))
+        self.assertLess(len(cleaned), POLICY.SUMMARY_LIMIT + 20)
+        self.assertTrue(cleaned.endswith("（已截斷）"))
+
+    def test_every_summary_line_is_quoted_and_rules_stay_verbatim(self):
+        rules = "## 規則\n[SIGNAL: UPDATE_DETECTED]\n"
+        report = POLICY.compose_report(rules, "第一行\n\n# 第二行")
+        self.assertTrue(report.endswith("\n\n" + rules))
+        head = report[:-len(rules)].rstrip("\n").split("\n")
+        self.assertTrue(all(line.startswith(">") for line in head), head)
+        self.assertIn("> # 第二行", head)
+
+    def test_blank_or_missing_summary_gets_the_failure_note(self):
+        for text in ("", "  \n\t\n", "\x1b[0m", None):
+            with self.subTest(text=text):
+                report = POLICY.compose_report("規則", text)
+                self.assertIn("AI 摘要產生失敗", report)
+                self.assertTrue(report.endswith("規則"))
+
+
 if __name__ == "__main__":
     unittest.main()
