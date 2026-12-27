@@ -21,6 +21,8 @@
     npx skills add ldsAS/ai-gitignore-audit
 
   Behaviour: COPY mode (not symlink). Re-run after git pull to sync updates.
+  Each copy is verified in a staging directory first; the installed version is
+  only replaced after that, and is restored if the swap fails.
 
 .PARAMETER Mode
   auto         (default) Install to all detected AI tools
@@ -117,6 +119,22 @@ if ($Mode -ne 'project') {
 }
 
 # ---- install one skill package to one target ------------------------
+# 技能目錄本身可能是 junction／symlink；改名不能跨磁碟，要以實際位置決定暫存目錄。
+function Resolve-TargetDirectory {
+    param([string]$Path)
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.LinkType) {
+        $linked = @($item.Target)[0]
+        if ($linked) {
+            if (-not [System.IO.Path]::IsPathRooted($linked)) {
+                $linked = Join-Path (Split-Path -Parent $item.FullName) $linked
+            }
+            return [System.IO.Path]::GetFullPath($linked)
+        }
+    }
+    return $item.FullName
+}
+
 function Install-SkillPackage {
     param(
         [string]$SkillDir,
@@ -129,22 +147,54 @@ function Install-SkillPackage {
     if (-not (Test-Path $srcSkill)) { return $false }
 
     if (-not (Test-Path $Target)) { New-Item -ItemType Directory -Path $Target -Force | Out-Null }
-    if (Test-Path $dst)           { Remove-Item -Path $dst -Recurse -Force }
-    New-Item -ItemType Directory -Path $dst -Force | Out-Null
-    Copy-Item -Path "$SkillDir\*" -Destination $dst -Recurse -Force
 
-    # 逐檔驗證來源與目的 SHA256 一致
-    $srcFiles = Get-ChildItem -LiteralPath $SkillDir -File -Recurse
-    foreach ($f in $srcFiles) {
-        $rel = $f.FullName.Substring($SkillDir.Length + 1)
-        $dstFile = Join-Path $dst $rel
-        if (-not (Test-Path -LiteralPath $dstFile)) {
-            throw "安裝驗證失敗：找不到 $dstFile"
+    # 暫存目錄放在技能目錄的「上一層」：同一顆磁碟，替換只是改名；
+    # 又不在工具會掃描的技能目錄內，中途被中斷也不會多出一份同名技能。
+    $realTarget = Resolve-TargetDirectory -Path $Target
+    $realDst    = Join-Path $realTarget $skillName
+    $stage      = Join-Path (Split-Path -Parent $realTarget) (".$skillName.install." + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    $staged     = Join-Path $stage 'new'
+    $backup     = Join-Path $stage 'old'
+
+    try {
+        New-Item -ItemType Directory -Path $staged -Force | Out-Null
+        Copy-Item -Path "$SkillDir\*" -Destination $staged -Recurse -Force
+
+        # 逐檔驗證來源與暫存複本 SHA256 一致
+        $srcFiles = @(Get-ChildItem -LiteralPath $SkillDir -File -Recurse)
+        foreach ($f in $srcFiles) {
+            $rel = $f.FullName.Substring($SkillDir.Length + 1)
+            $stagedFile = Join-Path $staged $rel
+            if (-not (Test-Path -LiteralPath $stagedFile)) {
+                throw "安裝驗證失敗：暫存複本缺少 $rel；未更動 $dst"
+            }
+            $srcHash = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash
+            $stagedHash = (Get-FileHash -LiteralPath $stagedFile -Algorithm SHA256).Hash
+            if ($srcHash -ne $stagedHash) {
+                throw "安裝驗證失敗：$rel 的 SHA256 與來源不一致；未更動 $dst"
+            }
         }
-        $srcHash = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash
-        $dstHash = (Get-FileHash -LiteralPath $dstFile -Algorithm SHA256).Hash
-        if ($srcHash -ne $dstHash) {
-            throw "安裝驗證失敗：$($f.FullName) 與 $dstFile 的 SHA256 不一致"
+
+        # 全部通過才替換；失敗時由 finally 還原舊版。
+        # 不用 Move-Item：PowerShell 5.1 改名失敗時會退回逐檔搬移，檔案使用中時舊版會只剩一部分。
+        if (Test-Path -LiteralPath $realDst) { [System.IO.Directory]::Move($realDst, $backup) }
+        [System.IO.Directory]::Move($staged, $realDst)
+    } finally {
+        $keepStage = $false
+        if ((Test-Path -LiteralPath $backup) -and -not (Test-Path -LiteralPath $realDst)) {
+            try {
+                [System.IO.Directory]::Move($backup, $realDst)
+            } catch {
+                $keepStage = $true
+                Write-Err2 "無法還原舊版，備份保留在 $backup"
+            }
+        }
+        if (-not $keepStage -and (Test-Path -LiteralPath $stage)) {
+            try {
+                Remove-Item -LiteralPath $stage -Recurse -Force
+            } catch {
+                Write-Warn2 "暫存目錄未能清除，可手動刪除：$stage"
+            }
         }
     }
 
