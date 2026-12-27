@@ -282,9 +282,13 @@ def canonical_token(token):
     `%USERPROFILE%\\.claude\\settings.json` 與 `~/.claude/settings.json` 是同一個
     家目錄檔案。舊版直接保存 `\\.claude\\settings.json`：前綴被切掉、分隔符又不是 `/`，
     既對不到 C-112，還被當成單段 token 標上錯誤的 C-99 說明（2026-11-04 報告）。
+
+    `$HOME/` 同樣是 `~/`：Codex skills 頁把 USER 路徑寫成 `$HOME/.agents/skills`，
+    不統一就對不到以 `~/` 登記的 C-64，也無法與同工具其他頁的 `~/` 寫法去重。
+    改動本函式的輸出時，`last_checked.json` 既有 token 必須一起換寫，否則下次排程會誤報異動。
     """
     token = re.sub(r"\\+", "/", token)
-    return re.sub(r"^(?:%USERPROFILE%|[A-Za-z]:/Users/[^/]+)(?=/)", "~", token)
+    return re.sub(r"^(?:\$HOME|%USERPROFILE%|[A-Za-z]:/Users/[^/]+)(?=/)", "~", token)
 
 
 def iter_token_matches(text):
@@ -857,14 +861,52 @@ def version_key(version, level):
     return ".".join(parts[:2] if level == "minor" else parts[:1])
 
 
+class BaselineError(RuntimeError):
+    """基準線檔案存在但無法使用；不得當成「尚未建立」而重建。"""
+
+
 def load_baseline():
+    """讀取基準線。只有檔案不存在或舊版 schema 1 可重新建立，其餘異常一律拋出。
+
+    舊版把損壞的 JSON 當成空基準：程式會以當輪內容重建並覆寫，
+    期間的真正異動既不告警、也不開 Issue。
+    """
     if not os.path.exists(BASELINE_PATH):
         return {}
-    with open(BASELINE_PATH, "r", encoding="utf-8") as handle:
-        try:
-            return json.load(handle)
-        except json.JSONDecodeError:
-            return {}
+    try:
+        with open(BASELINE_PATH, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError) as exc:  # JSONDecodeError 與 UnicodeDecodeError 皆屬 ValueError
+        raise BaselineError(f"無法讀取或解析（{type(exc).__name__}: {exc}）") from exc
+    if not isinstance(data, dict):
+        raise BaselineError("最外層不是 JSON 物件")
+    schema = data.get("schema")
+    # schema 1 只記錄版本號：有 `claude_code` 欄位，且沒有 schema 欄位或其值為 1。
+    if "claude_code" in data and schema in (None, 1):
+        return data
+    if schema != SCHEMA_VERSION:
+        raise BaselineError(f"schema 為 {schema!r}，預期 {SCHEMA_VERSION}")
+    sources = data.get("sources")
+    if not isinstance(sources, dict) or not isinstance(data.get("versions"), dict):
+        raise BaselineError("缺少 sources／versions，或其型別不是物件")
+    for key, entry in sources.items():
+        tokens = entry.get("tokens") if isinstance(entry, dict) else None
+        if not isinstance(tokens, list) or not all(isinstance(token, str) for token in tokens):
+            raise BaselineError(f"來源 {key} 的 tokens 不是字串清單")
+    return data
+
+
+def print_baseline_error(exc):
+    """基準線無法使用時的報告；走既有 CHECK_FAILED 路徑，不寫檔。"""
+    print("## ❌ 基準線檔案無法使用")
+    print()
+    print(f"`scripts/last_checked.json`：{report_text(exc)}")
+    print()
+    print("本次沒有比對任何來源，**不代表沒有異動**；檔案保持原樣，未重建也未覆寫。")
+    print("請從 Git 歷史還原最後一份正常版本後重跑"
+          "（`git log --oneline -- scripts/last_checked.json`）。")
+    print()
+    print("[SIGNAL: CHECK_FAILED]")
 
 
 def report_coverage():
@@ -929,11 +971,14 @@ def main():
                         help="列出帳本主張與監控 token 的涵蓋關係後結束（不連網）")
     args = parser.parse_args()
 
-    if args.coverage:
-        report_coverage()
+    try:
+        if args.coverage:
+            report_coverage()
+            return
+        raw_baseline = load_baseline()
+    except BaselineError as exc:
+        print_baseline_error(exc)
         return
-
-    raw_baseline = load_baseline()
     # schema 1（僅記錄版本號）視為未建立 token 基準，走 bootstrap 流程
     is_bootstrap = raw_baseline.get("schema") != SCHEMA_VERSION
     baseline_sources = {} if is_bootstrap else raw_baseline.get("sources", {})

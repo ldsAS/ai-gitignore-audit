@@ -235,7 +235,6 @@
     },
     "claude-code/desktop": {
       "tokens": [
-        "$HOME/.claude/remote/",
         ".claude/",
         ".claude/launch.json",
         ".claude/settings.json",
@@ -257,7 +256,6 @@
     },
     "claude-code/hooks": {
       "tokens": [
-        "$HOME/.claude/worktrees/",
         "../.claude/projects/.../00893aaf-19fa-41d2-8238-13269b9b3ca0.jsonl",
         "../.claude/projects/.../transcript.jsonl",
         ".claude/",
@@ -302,7 +300,8 @@
         "~/.claude/projects/.../abc123/subagents/agent-def456.jsonl",
         "~/.claude/settings.json",
         "~/.claude/skills/",
-        "~/.claude/skills/team-skills"
+        "~/.claude/skills/team-skills",
+        "~/.claude/worktrees/"
       ]
     },
     "claude-code/memory": {
@@ -469,11 +468,11 @@
     },
     "codex/skills": {
       "tokens": [
-        "$HOME/.agents/skills",
         "../.agents/skills",
         ".agents/skills",
         ".codex/config.toml",
         "AGENTS.md",
+        "~/.agents/skills",
         "~/.codex/config.toml"
       ]
     },

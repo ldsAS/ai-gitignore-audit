@@ -17,6 +17,8 @@
 #   npx skills add ldsAS/ai-gitignore-audit
 #
 # Behaviour: COPY mode (not symlink). Re-run after git pull to sync updates.
+#   Each copy is verified in a staging directory first; the installed version is
+#   only replaced after that, and is restored if the swap fails.
 
 set -euo pipefail
 
@@ -46,10 +48,20 @@ VSCODE_TARGET="$HOME/.copilot/skills"                     # Copilot 個人路徑
 MODE="${1:-auto}"
 
 show_help() {
-  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
-  exit 0
+  sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
 }
-[[ "$MODE" == "--help" || "$MODE" == "-h" ]] && show_help
+if [[ "$MODE" == "--help" || "$MODE" == "-h" ]]; then
+  show_help
+  exit 0
+fi
+case "$MODE" in
+  auto|""|generic|claude|antigravity|codex|vscode|--project) ;;
+  *)
+    err "未知選項：$MODE"
+    show_help >&2
+    exit 2
+    ;;
+esac
 
 # ---- helpers --------------------------------------------------------
 # 判準是「該目錄裡已經有本專案裝過的技能」，不是「目錄存在」——
@@ -110,6 +122,28 @@ if [[ "$MODE" != "--project" ]]; then
 fi
 
 # ---- install one skill package to one target ------------------------
+# 暫存目錄放在技能目錄的「上一層」：同一個檔案系統，替換只是改名；
+# 又不在工具會掃描的技能目錄內，中途被中斷也不會多出一份同名技能。
+STAGE_DIR=""
+STAGE_DST=""
+INSTALL_FAILED=false
+
+# 清掉暫存目錄；若舊版已移走而新版還沒就位，先還原舊版。EXIT 時也會執行。
+finish_stage() {
+  [[ -n "$STAGE_DIR" ]] || return 0
+  if [[ -e "$STAGE_DIR/old" || -L "$STAGE_DIR/old" ]] && [[ ! -e "$STAGE_DST" && ! -L "$STAGE_DST" ]]; then
+    if ! mv "$STAGE_DIR/old" "$STAGE_DST"; then
+      err "無法還原舊版，備份保留在 $STAGE_DIR/old"
+      STAGE_DIR=""
+      return 0
+    fi
+  fi
+  rm -rf "$STAGE_DIR"
+  STAGE_DIR=""
+}
+trap finish_stage EXIT
+
+# 回傳 0＝已安裝；1＝安裝失敗（舊版保持可用）；2＝不是技能目錄
 install_skill() {
   local skill_dir="$1"   # e.g. /repo/skills/ai-gitignore-audit
   local target="$2"      # e.g. ~/.claude/skills
@@ -118,23 +152,52 @@ install_skill() {
   local dst="$target/$skill_name"
 
   if [[ ! -f "$skill_dir/SKILL.md" ]]; then
+    return 2
+  fi
+
+  # 技能目錄本身可能是指向他處的 symlink，要以實際位置決定暫存目錄
+  local real_target
+  if ! mkdir -p "$target" || ! real_target="$(cd "$target" && pwd -P)"; then
+    err "無法建立目錄：$target"
+    return 1
+  fi
+  STAGE_DST="$real_target/$skill_name"
+  if ! STAGE_DIR="$(mktemp -d "$(dirname "$real_target")/.$skill_name.install.XXXXXX")"; then
+    STAGE_DIR=""
+    err "無法在 $(dirname "$real_target") 建立暫存目錄"
     return 1
   fi
 
-  mkdir -p "$target"
-  rm -rf "$dst"
-  mkdir -p "$dst"
-  cp -r "$skill_dir"/. "$dst"/
+  local staged="$STAGE_DIR/new"
+  if ! mkdir "$staged" || ! cp -r "$skill_dir"/. "$staged"/; then
+    err "複製失敗：$skill_dir → $staged；未更動 $dst"
+    finish_stage
+    return 1
+  fi
 
   # 逐檔驗證複製內容與來源 byte-identical
   local src_file rel
   while IFS= read -r -d '' src_file; do
     rel="${src_file#"$skill_dir"/}"
-    if [[ ! -f "$dst/$rel" ]] || ! cmp -s "$src_file" "$dst/$rel"; then
-      err "安裝驗證失敗：$src_file 與 $dst/$rel 不一致"
+    if [[ ! -f "$staged/$rel" ]] || ! cmp -s "$src_file" "$staged/$rel"; then
+      err "安裝驗證失敗：$rel 與來源不一致；未更動 $dst"
+      finish_stage
       return 1
     fi
   done < <(find "$skill_dir" -type f -print0)
+
+  # 全部通過才替換；任何一步失敗都由 finish_stage 還原舊版
+  if [[ -e "$STAGE_DST" || -L "$STAGE_DST" ]] && ! mv "$STAGE_DST" "$STAGE_DIR/old"; then
+    err "無法移開舊版：$dst"
+    finish_stage
+    return 1
+  fi
+  if ! mv "$staged" "$STAGE_DST"; then
+    err "無法替換：$dst"
+    finish_stage
+    return 1
+  fi
+  finish_stage
 
   ok "  └ $skill_name → $dst"
   warn_if_legacy_exists "$target"
@@ -146,17 +209,25 @@ install_all_for_tool() {
   local target="$2"
 
   info "安裝到 $label ($target) ..."
-  local count=0 d
+  local count=0 failed=0 d rc
   for d in "$SKILLS_DIR"/*/; do
     [[ -d "$d" ]] || continue
     d="${d%/}"
-    if install_skill "$d" "$target"; then
-      count=$((count+1))
-    else
-      warn "  └ $(basename "$d")：缺少 SKILL.md，略過"
-    fi
+    rc=0
+    install_skill "$d" "$target" || rc=$?
+    case "$rc" in
+      0) count=$((count+1)) ;;
+      2) warn "  └ $(basename "$d")：缺少 SKILL.md，略過" ;;
+      *) failed=$((failed+1)) ;;
+    esac
   done
-  ok "完成：$count 個 skill 已安裝到 $label"
+  # 其餘工具照常安裝，最後才以非 0 結束，讓呼叫端知道有失敗
+  if (( failed > 0 )); then
+    INSTALL_FAILED=true
+    err "$label：$failed 個 skill 安裝失敗"
+  else
+    ok "完成：$count 個 skill 已安裝到 $label"
+  fi
 }
 
 # ---- project-scoped install -----------------------------------------
@@ -170,6 +241,7 @@ install_project() {
   $in_git || warn "$root 不是 git repo；安裝照做，但下方的 .gitignore 提示要 git init 之後才有意義"
 
   install_all_for_tool "project" "$root/.agents/skills"
+  if $INSTALL_FAILED; then return 0; fi
 
   echo
   info "${C_BOLD}還有兩件事要手動做：${C_RESET}"
@@ -229,11 +301,11 @@ case "$MODE" in
   --project)
     install_project "${2:-$PWD}"
     ;;
-  *)
-    err "未知選項：$MODE"
-    show_help
-    ;;
 esac
 
 echo
+if $INSTALL_FAILED; then
+  err "有項目安裝失敗，請查看上方訊息；原本已安裝的版本沒有被移除"
+  exit 1
+fi
 ok "${C_BOLD}全部完成！${C_RESET}"

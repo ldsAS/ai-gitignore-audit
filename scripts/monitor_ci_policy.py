@@ -8,6 +8,7 @@ from issue JSON supplied by the workflow.
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -26,6 +27,19 @@ UPDATE_ONLY_HEADINGS = (
     "## 📒 受影響的帳本主張",
     "## 🆕 帳本中查無對應主張的新路徑",
     "## ⬆️ 版本跳動（機制可能重構）",
+)
+
+
+# AI 摘要來自讀過外部網頁文字的模型，一律視為不可信輸入。
+SUMMARY_LIMIT = 2000
+SUMMARY_OK_NOTE = (
+    "> 🤖 以下摘要由 AI 生成，僅供快速理解。",
+    "> 判斷依據以下方規則式比對結果為準。",
+    ">",
+)
+SUMMARY_MISSING_NOTE = (
+    "> ⚠️ 本次 AI 摘要產生失敗（模型暫時無法使用、逾時或額度不足）。",
+    "> 以下僅為規則式報告；偵測本身不受影響。",
 )
 
 
@@ -82,6 +96,37 @@ def failure_report(report_text, run_id):
         if not skipping:
             kept.append(line)
     return "\n".join(kept) if removed else report_text
+
+
+def clean_summary(text, limit=SUMMARY_LIMIT):
+    """Neutralise an untrusted AI summary before it enters an issue body.
+
+    The delivery step refuses a report whose HTML-comment markers are ambiguous,
+    so a summary that merely quotes one would block the notification.  Look-alike
+    characters are used instead of entities: summaries quote paths inside code
+    spans, where Markdown shows entities literally.
+    """
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)  # ANSI escape sequences
+    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ")
+    text = re.sub(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]", "", text)
+    text = text.replace("<", "‹").replace(">", "›")  # HTML and comment markers
+    text = text.replace("[SIGNAL:", "［SIGNAL:")
+    text = text.replace("](", "] (")  # links and images hide their destination
+    text = re.sub(r"@(?=[A-Za-z0-9])", "@\u200b", text)  # no notifications to third parties
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    if len(text) > limit:
+        text = text[:limit].rstrip() + "…（已截斷）"
+    return text
+
+
+def compose_report(rules_text, summary_text):
+    """Prefix the rules report with a quoted AI summary, or a note when absent."""
+    summary = clean_summary(summary_text or "")
+    if summary:
+        lines = [*SUMMARY_OK_NOTE, *(f"> {line}".rstrip() for line in summary.split("\n"))]
+    else:
+        lines = list(SUMMARY_MISSING_NOTE)
+    return "\n".join(lines) + "\n\n" + rules_text
 
 
 def recovery_targets(issues, title):
@@ -144,6 +189,14 @@ def _failure_report(args):
     return 0
 
 
+def _compose(args):
+    summary = Path(args.summary)
+    summary_text = summary.read_text(encoding="utf-8", errors="replace") if summary.is_file() else ""
+    report = compose_report(Path(args.rules).read_text(encoding="utf-8"), summary_text)
+    Path(args.output).write_text(report, encoding="utf-8", newline="\n")
+    return 0
+
+
 def _targets(args):
     issues = json.loads(Path(args.issues).read_text(encoding="utf-8"))
     for number in recovery_targets(issues, args.title):
@@ -171,6 +224,12 @@ def main(argv=None):
     failure_parser.add_argument("--report", required=True)
     failure_parser.add_argument("--run-id", required=True)
     failure_parser.set_defaults(handler=_failure_report)
+
+    compose_parser = subparsers.add_parser("compose", help="把清理過的 AI 摘要加到規則式報告前面")
+    compose_parser.add_argument("--rules", required=True)
+    compose_parser.add_argument("--summary", required=True, help="可不存在；此時改附失敗說明")
+    compose_parser.add_argument("--output", required=True)
+    compose_parser.set_defaults(handler=_compose)
 
     targets_parser = subparsers.add_parser("targets", help="列出完全同標題的 open issues")
     targets_parser.add_argument("--issues", required=True)

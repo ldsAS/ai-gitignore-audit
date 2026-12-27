@@ -62,6 +62,8 @@ cd ai-gitignore-audit
 .\install.ps1 project C:\path\to\repo
 ```
 
+> 🛟 **更新失敗不會弄丟舊版**：安裝腳本先把新版複製到暫存目錄並逐檔驗證，全部通過才替換；任何一步失敗都保留原版，並以非 0 結束。
+>
 > 💡 **Windows 雙擊更新**：Clone 後之後只需雙擊 [`update-skills.bat`](./update-skills.bat)（自動 `git pull` + `install.ps1`）。
 > 若你曾安裝過舊版 `ai-git-ignore-strategy`，安裝器偵測到時會印出提醒，建議手動刪除舊資料夾以避免同功能技能重複觸發。
 
