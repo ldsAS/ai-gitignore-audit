@@ -76,6 +76,27 @@ Remove-Item -Recurse -Force -LiteralPath $testTarget
 
 ---
 
+## 🏷️ 版本發佈（GitHub Releases）
+
+本專案維持 `npx skills add` 與 repo 內離線安裝腳本為唯一安裝途徑，**不**在 Releases 另行分發安裝檔。GitHub Releases 僅作為 **SemVer 版本里程碑與單一更新日誌來源**（不另維護 `CHANGELOG.md`）。
+
+### 發版觸發邊界（以「使用者有感」為唯一判準）
+
+| 變動類型 | 是否發版 | 版號 |
+| :--- | :---: | :--- |
+| `skills/ai-gitignore-audit/` 或安裝腳本（`install.sh`、`install.ps1`、`update-skills.bat`）之問題修復、邊界修補或相容性修正 | ✅ 發版 | **Patch**（`vX.Y.Z+1`） |
+| 新增／調整工具白名單規則、安裝器新模式／功能、對應官方工具新路徑 | ✅ 發版 | **Minor**（`vX.Y+1.0`） |
+| 技能名稱或發佈目錄結構變更、移除核心工具支援、安裝器參數不向下相容 | ✅ 發版 | **Major**（`vX+1.0.0`） |
+| 每週 `check-updates.yml` 自動更新 `scripts/last_checked.json`，或純監控腳本（`scripts/`）、CI、測試、文件調整 | ❌ 不發版 | — |
+
+### 發版流程
+
+1. 確認目標改動已透過 PR 合併進 `main`，且本機／CI 驗證全數通過。
+2. 在 GitHub Releases 建立 **Draft Release**，選擇目標 `main` 與對應 SemVer tag（如 `v1.0.0`）；點選 **Generate release notes** 時會套用 [`.github/release.yml`](./.github/release.yml)（自動排除 `github-actions[bot]`，並依既有的 `enhancement`／`bug`／`documentation` 標籤分類，未貼標籤的 PR 歸入「其他變更」不漏列）。
+3. 確認 tag 指向正確 commit 與更新說明無誤後，再按下 **Publish release**（倉庫啟用 **Immutable Releases** 後，已發佈的 tag 將永久鎖定不可更改或刪除；若發佈後才發現遺漏，請改發下一個 Patch 版號，已發佈的文字說明仍可編輯）。
+
+---
+
 ## 💻 跨平台開發注意（Windows + SSHFS）
 
 本 repo 同時包含 `install.sh`（LF）與 `install.ps1` / `update-skills.bat`（CRLF）。若你以 Windows 透過 SSHFS 掛載 Linux 目錄進行開發，建議 clone 後先於本 repo 執行：
