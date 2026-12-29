@@ -40,6 +40,7 @@ skills/ai-gitignore-audit/
   ```
 - [ ] 若修改過安裝腳本，以暫存目錄驗證 `--project` / `project` 模式並確認複製檔案 SHA-256 一致；失敗與還原情境由 `tests/test_installers.py` 覆蓋（`install.ps1` 的部分只在 Windows 執行）
 - [ ] 若修改過 `check_updates.py` 的 `canonical_token()`，同步換寫 `scripts/last_checked.json` 與 `tests/fixtures/monitor-baseline.json` 的既有 token，否則下次排程會誤報異動
+- [ ] （建議）若 PR 影響使用者，為其貼上對應 GitHub 標籤（`enhancement`、`bug` 或 `documentation`），供發版時 [`.github/release.yml`](./.github/release.yml) 自動分類（未貼標籤仍會歸入「其他變更」）
 
 ---
 
@@ -73,6 +74,28 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 project $testTarget
 Get-ChildItem -Recurse -LiteralPath (Join-Path $testTarget '.agents\skills\ai-gitignore-audit')
 Remove-Item -Recurse -Force -LiteralPath $testTarget
 ```
+
+---
+
+## 🏷️ 版本發佈（GitHub Releases）
+
+本專案維持 `npx skills add` 與 repo 內離線安裝腳本為唯一安裝途徑，**不**在 Releases 另行分發安裝檔。GitHub Releases 僅作為 **SemVer 版本里程碑與單一更新日誌來源**（不另維護 `CHANGELOG.md`）。
+
+### 發版觸發邊界（以「使用者有感」為唯一判準）
+
+| 變動類型 | 是否發版 | 版號 |
+| :--- | :---: | :--- |
+| 不改變既定策略與流程的缺陷修正：修正 `.gitignore` 範本既有規則誤殺／漏擋 bug、安裝腳本（`install.sh`、`install.ps1`、`update-skills.bat`）相容性或錯誤處理修復、`SKILL.md`／`references/` 誤導敘述修正 | ✅ 發版 | **Patch**（`vX.Y.(Z+1)`） |
+| 向下相容的能力擴充或策略演進：`SKILL.md`／`references/` 新增審查階段、流程或排障指引；新增或變更工具白名單／黑名單策略；安裝器新增模式／功能或對應官方新路徑 | ✅ 發版 | **Minor**（`vX.(Y+1).0`） |
+| 破壞性變更：技能名稱或發佈目錄結構變更、移除核心工具支援、安裝器既有參數或行為不向下相容 | ✅ 發版 | **Major**（`v(X+1).0.0`） |
+| 每週 `check-updates.yml` 自動推送 `scripts/last_checked.json`，或純監控腳本（`scripts/`）、CI、測試、文件調整 | ❌ 不發版 | — |
+
+### 發版流程
+
+1. 確認目標改動已透過 PR 合併進 `main`，且本機／CI 驗證全數通過，並記下要發版的**完整 commit SHA**。
+2. 在 GitHub Releases 建立 **Draft Release**，填寫對應 SemVer tag（如 `v1.0.0`）並將 **Target 指定為該完整 commit SHA**（網頁可在 Target 下拉選單選 **Recent commits**，CLI 用 `gh release create --target <full-sha>`）；勿直接指浮動的 `main`，以免草稿期間遇上每週六自動基準線更新導致 Publish 時 tag 偏移。點選 **Generate release notes** 時只會彙整已合併的 PR（每週直接推送 `main` 的基準線 commit 本身不會列入）並套用 [`.github/release.yml`](./.github/release.yml)（額外排除未來由機器人發起的 PR，並依 `enhancement`／`bug`／`documentation` 分類，未貼標籤者歸入「其他變更」）。
+3. 確認 **Target commit SHA** 與更新說明無誤後，再按下 **Publish release**（草稿階段尚未建立 tag，按下 Publish 當下才會建立；已發佈的說明文字日後仍可編輯）。
+   - **關於 Immutable Releases（目前刻意不啟用）**：目前 Releases 不附掛下載資產，且 `README.md` 的安裝方式皆指向 `main`，現階段幾乎無保護效益；日後若出現以下任一條件再重新評估開啟：(1) 開始於 Release 附掛 ZIP 或校驗檔、(2) `README.md` 開始引導指定 tag 安裝、(3) 有外部專案或 CI 固定引用 tag。若日後啟用，僅套用於啟用後新發佈的 Release（不回溯舊版）：Release 存在期間 tag 不可移動或刪除，且即使刪除整個 Release 與 tag，**該同名 tag 亦無法重新使用**（若發佈後才發現遺漏，須改發下一個 Patch 版號）。
 
 ---
 

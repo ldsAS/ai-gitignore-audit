@@ -1,0 +1,20 @@
+# GitHub「Generate release notes」自動分類設定（僅彙整已合併 PR；直接 push 到 main 的每週基準線 commit 本身不會列入）
+# 額外排除未來由機器人發起的 PR，並沿用倉庫既有預設 label 分類；未貼 label 的 PR 落入「其他變更」避免漏列。
+changelog:
+  exclude:
+    authors:
+      - github-actions[bot]
+      - github-actions
+  categories:
+    - title: "✨ 新功能與規則擴充"
+      labels:
+        - enhancement
+    - title: "🐛 問題修復"
+      labels:
+        - bug
+    - title: "📚 文件更新"
+      labels:
+        - documentation
+    - title: "📦 其他變更"
+      labels:
+        - "*"
