@@ -85,7 +85,7 @@ Remove-Item -Recurse -Force -LiteralPath $testTarget
 
 | 變動類型 | 是否發版 | 版號 |
 | :--- | :---: | :--- |
-| 不改變既定策略與流程的缺陷修正：修正 `.gitignore` 範本既有規則誤殺／漏擋 bug、安裝腳本（`install.sh`、`install.ps1`、`update-skills.bat`）相容性或錯誤處理修復、`SKILL.md`／`references/` 錯字或誤導敘述修正 | ✅ 發版 | **Patch**（`vX.Y.(Z+1)`） |
+| 不改變既定策略與流程的缺陷修正：修正 `.gitignore` 範本既有規則誤殺／漏擋 bug、安裝腳本（`install.sh`、`install.ps1`、`update-skills.bat`）相容性或錯誤處理修復、`SKILL.md`／`references/` 誤導敘述修正 | ✅ 發版 | **Patch**（`vX.Y.(Z+1)`） |
 | 向下相容的能力擴充或策略演進：`SKILL.md`／`references/` 新增審查階段、流程或排障指引；新增或變更工具白名單／黑名單策略；安裝器新增模式／功能或對應官方新路徑 | ✅ 發版 | **Minor**（`vX.(Y+1).0`） |
 | 破壞性變更：技能名稱或發佈目錄結構變更、移除核心工具支援、安裝器既有參數或行為不向下相容 | ✅ 發版 | **Major**（`v(X+1).0.0`） |
 | 每週 `check-updates.yml` 自動推送 `scripts/last_checked.json`，或純監控腳本（`scripts/`）、CI、測試、文件調整 | ❌ 不發版 | — |
@@ -94,7 +94,8 @@ Remove-Item -Recurse -Force -LiteralPath $testTarget
 
 1. 確認目標改動已透過 PR 合併進 `main`，且本機／CI 驗證全數通過，並記下要發版的**完整 commit SHA**。
 2. 在 GitHub Releases 建立 **Draft Release**，填寫對應 SemVer tag（如 `v1.0.0`）並將 **Target 指定為該完整 commit SHA**（網頁可在 Target 下拉選單選 **Recent commits**，CLI 用 `gh release create --target <full-sha>`）；勿直接指浮動的 `main`，以免草稿期間遇上每週六自動基準線更新導致 Publish 時 tag 偏移。點選 **Generate release notes** 時只會彙整已合併的 PR（每週直接推送 `main` 的基準線 commit 本身不會列入）並套用 [`.github/release.yml`](./.github/release.yml)（額外排除未來由機器人發起的 PR，並依 `enhancement`／`bug`／`documentation` 分類，未貼標籤者歸入「其他變更」）。
-3. 確認 **Target commit SHA** 與更新說明無誤後，再按下 **Publish release**（草稿階段尚未建立 tag，按下 Publish 當下才會建立；倉庫啟用 **Immutable Releases** 後，Release 存在期間 tag 不可移動或刪除，且即使刪除整個 Release 與 tag，**該同名 tag 亦無法重新使用**——若發佈後才發現遺漏，請改發下一個 Patch 版號；已發佈的說明文字仍可編輯）。
+3. 確認 **Target commit SHA** 與更新說明無誤後，再按下 **Publish release**（草稿階段尚未建立 tag，按下 Publish 當下才會建立；已發佈的說明文字日後仍可編輯）。
+   - **關於 Immutable Releases（目前刻意不啟用）**：目前 Releases 不附掛下載資產，且 `README.md` 的安裝方式皆指向 `main`，現階段幾乎無保護效益；日後若出現以下任一條件再重新評估開啟：(1) 開始於 Release 附掛 ZIP 或校驗檔、(2) `README.md` 開始引導指定 tag 安裝、(3) 有外部專案或 CI 固定引用 tag。若日後啟用，僅套用於啟用後新發佈的 Release（不回溯舊版）：Release 存在期間 tag 不可移動或刪除，且即使刪除整個 Release 與 tag，**該同名 tag 亦無法重新使用**（若發佈後才發現遺漏，須改發下一個 Patch 版號）。
 
 ---
 
