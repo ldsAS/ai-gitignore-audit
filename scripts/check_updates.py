@@ -147,15 +147,25 @@ ALERT_LEVEL = {}
 # 也不能靜默截成已知前綴。2026-08-22 起 `.antigravityignore` 曾因此被存成
 # `.antigravity`，baseline 保存的不是官方原文的檔名（2026-08-26 補強）。
 # tests/test_check_updates.py 同時守住已知長名順序與未知長名的右邊界。
-DOT_NAMES = "|".join([
+DOT_DIR_NAMES = (
     "claude-plugin", "claude",
-    "codex-plugin", "codexignore", "codex",
-    "geminiignore", "gemini",
-    "antigravity-cli", "antigravitycli", "antigravityignore", "antigravity",
+    "codex-plugin", "codex",
+    "gemini",
+    "antigravity-cli", "antigravitycli", "antigravity",
     "agents", "agent",
-    "aiexclude", "aiignore",
     "copilot",
-])
+)
+DOT_FILE_NAMES = (
+    "codexignore",
+    "geminiignore",
+    "antigravityignore",
+    "aiexclude",
+    "aiignore",
+)
+DOT_NAMES = "|".join(
+    sorted((*DOT_DIR_NAMES, *DOT_FILE_NAMES), key=lambda name: (-len(name), name))
+)
+_DOT_DIR_SEGMENTS = frozenset(f".{name}" for name in DOT_DIR_NAMES)
 
 WINDOWS_PROFILE_NAME = r"[^\\/:*?\"<>|`\x00-\x1f]{1,64}"
 
@@ -505,6 +515,14 @@ def _is_single_segment_path(value):
 def is_single_segment(token):
     """token 正規化後是否只剩單一路徑段（如 `.claude/`、`.codex`、`~/.gemini`）。"""
     return _is_single_segment_path(_norm_path(token))
+
+
+def is_single_segment_directory(token):
+    """單段 token 是否為目錄語彙（如 `.claude/`、`.claude`、`~/.gemini`），排除具體單段檔案。"""
+    if not is_single_segment(token):
+        return False
+    leaf = HOME_PREFIX_RE.sub("", _norm_path(token))
+    return leaf in _DOT_DIR_SEGMENTS
 
 
 # --------------------------------------------------------------------------
@@ -1132,8 +1150,8 @@ def main():
             hits = claims_for_token(token, claims)
             return "".join(f" `{c['id']}`" for c in hits), hits
 
-        # 單段 token 只做等值比對（C-99）。它多半是行文用語的變化，
-        # 而非儲存位置搬移，報告必須把這個限制講明。
+        # 單段目錄 token 只做等值比對（C-99）。它多半是行文用語的變化，
+        # 而非儲存位置搬移，報告必須把這個限制講明；單段具體檔案不附此說明。
         segment_note = ("  > ℹ️ 單段目錄語彙訊號：僅比對同名主張，"
                         "**不代表其下各主張失效**；請確認其他來源是否仍涵蓋該目錄（C-99）")
 
@@ -1148,7 +1166,7 @@ def main():
             for token in removed:
                 tag, hits = _tag(token)
                 lines.append(f"- ❌ **消失**：`{report_text(token)}`" + (f" →{tag}" if tag else ""))
-                elsewhere = other_sources(token, verified_sources, key)
+                elsewhere = other_sources(token, verified_sources, key, same_tool_only=True)
                 if elsewhere:
                     doc_elsewhere = [k for k in elsewhere if not is_changelog_source(k)]
                     if doc_elsewhere:
@@ -1156,9 +1174,9 @@ def main():
                                      "它離開的是本頁，不是官方文件整體 —— "
                                      "原依據未必失效，請先比對該來源（C-101）")
                     else:
-                        lines.append(f"  > ⚠️ **本輪成功檢查的現行文件頁已無此路徑，僅歷史 changelog 仍有紀錄**（{_srcs(elsewhere)}）："
+                        lines.append(f"  > ⚠️ **本輪成功檢查的同工具現行文件頁已無此路徑，僅同工具 changelog 仍有紀錄**（{_srcs(elsewhere)}）："
                                      "請確認原依據是否仍有效（C-101）")
-                if is_single_segment(token):
+                if is_single_segment_directory(token):
                     lines.append(segment_note)
                 for c in hits:
                     affected.setdefault(c["id"], (c, []))[1].append(f"`{report_text(token)}` 消失")
@@ -1168,11 +1186,11 @@ def main():
                 lines.append(f"- ✅ **新增**：`{report_text(token)}`" + (f" →{tag}" if tag else ""))
                 if context:
                     lines.append(f"  > {report_text(context, limit=None)}")
-                elsewhere = other_sources(token, baseline_sources, key)
+                elsewhere = other_sources(token, baseline_sources, key, same_tool_only=True)
                 if elsewhere:
                     lines.append(f"  > ℹ️ **此路徑在本次之前已存在於** {_srcs(elsewhere)}："
                                  "並非首次出現於受監控來源，請對照該來源既有分類與本頁新增上下文（C-101）")
-                if is_single_segment(token):
+                if is_single_segment_directory(token):
                     lines.append(segment_note)
                 for c in hits:
                     affected.setdefault(c["id"], (c, []))[1].append(f"`{report_text(token)}` 新增")
