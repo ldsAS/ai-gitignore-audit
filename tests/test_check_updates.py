@@ -216,6 +216,50 @@ class TokenExtractionTests(unittest.TestCase):
                         f"{long_!r} 必須排在 {short!r} 之前，否則 .{long_} 會被截成 .{short}",
                     )
 
+    def test_dot_dir_and_file_names_partition_dot_names(self):
+        dir_set = set(MONITOR.DOT_DIR_NAMES)
+        file_set = set(MONITOR.DOT_FILE_NAMES)
+        self.assertEqual(set(), dir_set & file_set)
+        self.assertEqual(set(MONITOR.DOT_NAMES.split("|")), dir_set | file_set)
+
+    def test_is_single_segment_directory_distinguishes_dirs_from_files(self):
+        for directory_token in (
+            ".claude",
+            ".claude/",
+            "/.claude/",
+            ".agents",
+            ".codex-plugin/",
+            ".antigravitycli",
+            "~/.claude",
+            "~/.gemini/",
+            "$HOME/.claude",
+        ):
+            with self.subTest(directory=directory_token):
+                self.assertTrue(MONITOR.is_single_segment_directory(directory_token))
+
+        for non_dir_token in (
+            ".mcp.json",
+            ".geminiignore",
+            ".antigravityignore",
+            ".codexignore",
+            ".aiexclude",
+            ".aiignore",
+            "CLAUDE.md",
+            "CLAUDE.local.md",
+            "AGENTS.md",
+            "copilot-instructions.md",
+            "settings.local.json",
+            "reviewer.agent.md",
+            ".instructions.md",
+            ".prompt.md",
+            ".claude/settings.json",
+            ".claude/skills/",
+            "~/.claude/skills/",
+            ".github/hooks/",
+        ):
+            with self.subTest(non_dir=non_dir_token):
+                self.assertFalse(MONITOR.is_single_segment_directory(non_dir_token))
+
     def test_ignore_file_names_are_not_truncated(self):
         cases = {
             "files that were in your .antigravityignore.": ".antigravityignore",
@@ -414,6 +458,42 @@ class Issue12ReplayTests(MonitorRunMixin, unittest.TestCase):
         self.assertIn("`/.claude/skills/` 新增", c06)
         self.assertNotIn("`.claude/` 消失", c06)
 
+    def test_single_segment_file_changes_do_not_emit_directory_note(self):
+        # 單段具體檔案（.mcp.json、.geminiignore、CLAUDE.md）新增或消失時，
+        # 不得誤印「單段目錄語彙訊號」，且仍維持原本的等值主張比對（如 .geminiignore → C-23）。
+        baseline = self._baseline()
+        report_add, _, after_add = self._run(
+            baseline=baseline,
+            claims_text=CLAIMS_FIXTURE,
+            source_text=".claude/settings.json .mcp.json .geminiignore CLAUDE.md",
+        )
+        self.assertIn("[SIGNAL: UPDATE_DETECTED]", report_add)
+        self.assertIn("**新增**：`.mcp.json`", report_add)
+        self.assertIn("**新增**：`.geminiignore` → `C-23`", report_add)
+        self.assertIn("**新增**：`CLAUDE.md`", report_add)
+        self.assertNotIn("單段目錄語彙訊號", report_add)
+
+        report_rm, _, _ = self._run(
+            baseline=json.loads(after_add),
+            claims_text=CLAIMS_FIXTURE,
+            source_text=".claude/settings.json",
+        )
+        self.assertIn("[SIGNAL: UPDATE_DETECTED]", report_rm)
+        self.assertIn("**消失**：`.mcp.json`", report_rm)
+        self.assertIn("**消失**：`.geminiignore` → `C-23`", report_rm)
+        self.assertIn("**消失**：`CLAUDE.md`", report_rm)
+        self.assertNotIn("單段目錄語彙訊號", report_rm)
+
+        # 不帶尾斜線的單段目錄（.claude）新增時仍維持「單段目錄語彙訊號」。
+        report_dir, _, _ = self._run(
+            baseline=baseline,
+            claims_text=CLAIMS_FIXTURE,
+            source_text=".claude/settings.json .claude",
+        )
+        self.assertIn("[SIGNAL: UPDATE_DETECTED]", report_dir)
+        self.assertIn("**新增**：`.claude` → `C-62`", report_dir)
+        self.assertIn("單段目錄語彙訊號", report_dir)
+
 
 class ClaimPathDirectionTests(ClaimFixtureMixin, unittest.TestCase):
     def test_deep_token_does_not_match_a_single_segment_claim_path(self):
@@ -566,7 +646,7 @@ class TieredSignalFilteringTests(MonitorRunMixin, unittest.TestCase):
 
     def test_removal_with_only_changelog_remaining_is_high_signal(self):
         # changelog 是歷史累積紀錄，不能把現行文件頁真正的「消失」壓成低訊號，
-        # 且告警文案須明確說明「現行文件頁已無此路徑，僅歷史 changelog 仍有紀錄」。
+        # 且告警文案須明確說明「同工具現行文件頁已無此路徑，僅同工具 changelog 仍有紀錄」。
         baseline = self._baseline_with(
             [".claude/settings.local.json", ".claude/settings.json"],
             {self.changelog_same_tool: [".claude/settings.local.json"]},
@@ -581,13 +661,13 @@ class TieredSignalFilteringTests(MonitorRunMixin, unittest.TestCase):
         self.assertIn("[SIGNAL: BASELINE_CHANGED]", report)
         self.assertNotEqual(before, after)
         self.assertIn("**消失**：`.claude/settings.local.json`", report)
-        self.assertIn("本輪成功檢查的現行文件頁已無此路徑，僅歷史 changelog 仍有紀錄", report)
+        self.assertIn("本輪成功檢查的同工具現行文件頁已無此路徑，僅同工具 changelog 仍有紀錄", report)
         self.assertIn("`claude-code/changelog`", report)
         self.assertNotIn("它離開的是本頁，不是官方文件整體", report)
 
     def test_removal_with_other_current_doc_remaining_uses_current_doc_note(self):
-        # 當另一個現行文件頁（非 changelog）仍證實此路徑存在時，使用「它離開的是本頁，不是官方文件整體」文案。
-        # 情境 A：跨工具現行文件頁仍有（codex/skills 仍有 .agents/skills/）
+        # 報告 C-101 消失提示限定同工具（same_tool_only=True），不以他工具現行文件安撫或掩蓋同工具警告。
+        # 情境 A：僅他工具現行文件頁仍有（codex/skills 仍有 .agents/skills/）→ 不印 C-101 提示
         baseline_cross = self._baseline_with(
             [".claude/settings.json", ".agents/skills/"],
             {self.other_diff_tool: [".agents/skills/"]},
@@ -600,12 +680,36 @@ class TieredSignalFilteringTests(MonitorRunMixin, unittest.TestCase):
         )
         self.assertIn("[SIGNAL: UPDATE_DETECTED]", report_cross)
         self.assertIn("**消失**：`.agents/skills/`", report_cross)
-        self.assertIn("此路徑目前仍出現在", report_cross)
-        self.assertIn("`codex/skills`", report_cross)
-        self.assertIn("它離開的是本頁，不是官方文件整體", report_cross)
-        self.assertNotIn("現行文件頁已無此路徑", report_cross)
+        self.assertNotIn("此路徑目前仍出現在", report_cross)
+        self.assertNotIn("`codex/skills`", report_cross)
+        self.assertNotIn("它離開的是本頁，不是官方文件整體", report_cross)
+        self.assertNotIn("同工具現行文件頁已無此路徑", report_cross)
 
-        # 情境 B：同工具 opt-in 路徑從一頁消失，但另一個同工具現行文件頁仍有（高訊號告警＋現行文件文案）
+        # 情境 B：同工具僅剩 changelog，但另一工具現行文件頁仍有 → 不得被他工具遮蔽，仍印同工具 changelog 警告
+        baseline_mixed = self._baseline_with(
+            [".claude/settings.json", ".agents/skills/"],
+            {
+                self.changelog_same_tool: [".agents/skills/"],
+                self.other_diff_tool: [".agents/skills/"],
+            },
+        )
+        report_mixed, _, _ = self._run(
+            baseline=baseline_mixed,
+            claims_text=CLAIMS_FIXTURE,
+            source_text=".claude/settings.json",
+            extra_sources={
+                self.changelog_same_tool: ".agents/skills/",
+                self.other_diff_tool: ".agents/skills/",
+            },
+        )
+        self.assertIn("[SIGNAL: UPDATE_DETECTED]", report_mixed)
+        self.assertIn("**消失**：`.agents/skills/`", report_mixed)
+        self.assertIn("本輪成功檢查的同工具現行文件頁已無此路徑，僅同工具 changelog 仍有紀錄", report_mixed)
+        self.assertIn("`claude-code/changelog`", report_mixed)
+        self.assertNotIn("`codex/skills`", report_mixed)
+        self.assertNotIn("它離開的是本頁，不是官方文件整體", report_mixed)
+
+        # 情境 C：同工具 opt-in 路徑從一頁消失，但另一個同工具現行文件頁仍有（高訊號告警＋現行文件文案）
         baseline_optin = self._baseline_with(
             [".claude/settings.json", ".claude/launch.json"],
             {"claude-code/desktop": [".claude/launch.json"]},
@@ -620,7 +724,7 @@ class TieredSignalFilteringTests(MonitorRunMixin, unittest.TestCase):
         self.assertIn("**消失**：`.claude/launch.json`", report_optin)
         self.assertIn("它離開的是本頁，不是官方文件整體", report_optin)
         self.assertIn("`claude-code/desktop`", report_optin)
-        self.assertNotIn("現行文件頁已無此路徑", report_optin)
+        self.assertNotIn("同工具現行文件頁已無此路徑", report_optin)
 
     def test_c76_directory_removal_flags_claim_in_report(self):
         # `.github/hooks/` 目錄消失時（即使頁面沒有任何範例 `.json` 檔），報告必須標出 C-76。
@@ -684,8 +788,8 @@ class TieredSignalFilteringTests(MonitorRunMixin, unittest.TestCase):
         self.assertIn("[SIGNAL: UPDATE_DETECTED]", brand_new_report)
         self.assertIn("**新增**：`.claude/brand-new-v3.json`", brand_new_report)
 
-    def test_cross_tool_addition_still_alerts_and_annotates_other_tool(self):
-        # 不同工具之間出現同一路徑仍是高訊號，並附純事實 C-101 跨來源註記
+    def test_cross_tool_addition_alerts_without_other_tool_c101_note(self):
+        # 不同工具之間出現同一路徑仍是高訊號，且不以其他工具來源印出 C-101 提示
         baseline = self._baseline_with(
             [".claude/settings.json"],
             {self.other_diff_tool: [".agents/skills/"]},
@@ -700,10 +804,24 @@ class TieredSignalFilteringTests(MonitorRunMixin, unittest.TestCase):
         self.assertIn("[SIGNAL: BASELINE_CHANGED]", report)
         self.assertNotEqual(before, after)
         self.assertIn("**新增**：`.agents/skills/`", report)
-        self.assertIn("此路徑在本次之前已存在於", report)
-        self.assertIn("並非首次出現於受監控來源", report)
-        self.assertNotIn("較可能", report)
-        self.assertIn("`codex/skills`", report)
+        self.assertNotIn("此路徑在本次之前已存在於", report)
+        self.assertNotIn("`codex/skills`", report)
+
+        # 同工具 opt-in 路徑（基準線已在同工具他頁）新增時仍告警，並附同工具 C-101 註記
+        baseline_optin = self._baseline_with(
+            [".claude/settings.json"],
+            {"claude-code/desktop": [".claude/launch.json"]},
+        )
+        report_optin, _, _ = self._run(
+            baseline=baseline_optin,
+            claims_text=CLAIMS_FIXTURE,
+            source_text=".claude/settings.json .claude/launch.json",
+            extra_sources={"claude-code/desktop": ".claude/launch.json"},
+        )
+        self.assertIn("[SIGNAL: UPDATE_DETECTED]", report_optin)
+        self.assertIn("**新增**：`.claude/launch.json`", report_optin)
+        self.assertIn("此路徑在本次之前已存在於", report_optin)
+        self.assertIn("`claude-code/desktop`", report_optin)
 
     def test_load_opt_in_paths_reads_exact_core_opt_ins_from_real_template(self):
         self.assertEqual(
