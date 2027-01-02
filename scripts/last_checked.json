@@ -1,9 +1,9 @@
 {
   "schema": 2,
   "versions": {
-    "claude-code": "2.1.354",
-    "codex": "0.179.0",
-    "antigravity": "2.42.0"
+    "claude-code": "2.1.358",
+    "codex": "0.180.0",
+    "antigravity": "2.43.1"
   },
   "sources": {
     "antigravity/changelog": {
@@ -12,6 +12,7 @@
         ".agents/",
         ".agents/agents/",
         ".agents/plugins.json",
+        ".agents/rules/",
         ".agents/settings.json",
         ".agents/skills.json",
         ".agents/skills/",
@@ -30,21 +31,26 @@
         "~/.gemini",
         "~/.gemini/AGENTS.md",
         "~/.gemini/GEMINI.md",
+        "~/.gemini/antigravity",
         "~/.gemini/antigravity-cli/",
         "~/.gemini/antigravity-cli/cache",
         "~/.gemini/antigravity-cli/cache/projects.json",
         "~/.gemini/antigravity-cli/conversations",
         "~/.gemini/antigravity-cli/hooks.json",
         "~/.gemini/antigravity-cli/settings.json",
+        "~/.gemini/antigravity-cli/skills",
+        "~/.gemini/antigravity-cli/themes/",
         "~/.gemini/bin",
         "~/.gemini/bin/agy.version.json",
         "~/.gemini/config",
         "~/.gemini/config/",
+        "~/.gemini/config/AGENTS.md",
         "~/.gemini/config/config.json",
         "~/.gemini/config/hooks.json",
         "~/.gemini/config/plugins",
         "~/.gemini/config/projects/",
         "~/.gemini/config/projects/default-cli-project.json",
+        "~/.gemini/config/rules",
         "~/.gemini/config/skills"
       ]
     },
@@ -91,7 +97,9 @@
     },
     "antigravity/hooks": {
       "tokens": [
+        ".agents/",
         ".agents/hooks.json",
+        ".agents/scripts/lint.js",
         "~/.gemini/antigravity",
         "~/.gemini/antigravity-cli",
         "~/.gemini/antigravity-cli/settings.json",
@@ -140,10 +148,12 @@
     },
     "antigravity/skills": {
       "tokens": [
-        ".agent/skills",
+        ".agent/skills/",
         ".agents/skills",
         ".agents/skills.json",
         ".agents/skills/",
+        ".agents/skills/code-review",
+        ".agents/skills/code-review/SKILL.md",
         ".gemini/config.json",
         "/.agents/skills/",
         "~/.agents/skills/",
@@ -157,8 +167,10 @@
     },
     "antigravity/subagents": {
       "tokens": [
+        ".agents/agents",
         ".agents/agents.json",
         ".agents/agents/",
+        ".agents/agents/code-auditor.md",
         ".gemini/config.json",
         "~/.gemini/config/agents.json",
         "~/.gemini/config/agents/"
